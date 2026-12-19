@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Kokoro and VibeVoice now offer all their voices in Home Assistant's voice list. Before, each showed only a
+  "Default voice", and VibeVoice played music because it was given no voice.
+- OmniVoice is offered only as *Your described voice* (it has no built-in voices), so it needs a **Voice
+  description** in the settings.
+
 ## 0.1.0
 
 - First release: speech to text and streaming text to speech on a Tiiny, through the Tiiny Control Panel's gateway

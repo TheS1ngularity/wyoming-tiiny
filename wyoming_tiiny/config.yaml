@@ -1,5 +1,5 @@
 name: Wyoming Tiiny
-version: "0.1.0"
+version: "0.1.1"
 slug: wyoming_tiiny
 description: Speech to text and text to speech on a Tiiny AI device, for Home Assistant's voice assistants
 url: https://github.com/TheS1ngularity/wyoming-tiiny

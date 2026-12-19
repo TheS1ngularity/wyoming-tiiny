@@ -241,6 +241,22 @@ def test_speech_error_reaches_home_assistant(fake):
     asyncio.run(go())
 
 
+def test_known_voice_lists_for_models_the_gateway_cannot_describe():
+    from wyoming_tiiny import voices
+    from wyoming_tiiny.client import Model
+
+    def offered(model_id, has_design=False):
+        return voices.speakers_for(Model(id=model_id, kind="tts"), None, has_clone=False, has_design=has_design)
+
+    kokoro = offered("hexgrad/Kokoro-82M")
+    assert "af_heart" in kokoro and "bm_george" in kokoro and len(kokoro) == 41 and voices.DEFAULT not in kokoro
+    vibe = offered("microsoft/VibeVoice-Realtime-0.5B")
+    assert "en-Carter_man" in vibe and len(vibe) == 61
+    assert offered("k2-fsa/OmniVoice") == []  # only from a description
+    assert offered("k2-fsa/OmniVoice", has_design=True) == [voices.DESIGN]
+    assert offered("Supertone/supertonic-3")[0] == "F1"  # unchanged
+
+
 # -- text -----------------------------------------------------------------------------------------------------------
 def test_splitter_keeps_abbreviations_and_joins_short_bits():
     s = text.SentenceSplitter()
