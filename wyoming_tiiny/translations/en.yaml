@@ -1,0 +1,63 @@
+configuration:
+  tiiny_url:
+    name: Tiiny address
+    description: >-
+      The Tiiny Control Panel's gateway (recommended; from another Home Assistant app it is
+      http://172.30.32.1:8766), or the Tiiny itself (http://<its IP address>).
+  api_key:
+    name: API key
+    description: >-
+      For the gateway: an app key made in the Tiiny Control Panel under Integrations, with "Speech recognition
+      and text to speech" allowed. For the Tiiny itself: the key TiinyOS shows.
+  stt_model:
+    name: Speech-to-text model
+    description: >-
+      "auto" uses a loaded speech-recognition model (e.g. Qwen3-ASR, Whisper, Parakeet). Or give a model id.
+  stt_language:
+    name: Speech-to-text language
+    description: >-
+      Leave empty to use your voice assistant's language. Models that refuse a language hint are handled
+      automatically.
+  tts_model:
+    name: Text-to-speech model
+    description: >-
+      Used when the voice assistant hasn't picked a voice. "auto" uses a loaded text-to-speech model.
+  default_voice:
+    name: Default voice
+    description: >-
+      A speaker name (e.g. vivian) or a full voice id from the voice list (model#speaker). Empty: your cloned
+      voice if set up, else your described voice, else the model's first voice. Usually you pick the voice in the
+      voice assistant's settings instead.
+  voice_style:
+    name: Speaking style
+    description: >-
+      How to speak, e.g. "cheerful and a little sarcastic". Used with the cloned and the described voice.
+  voice_description:
+    name: Voice description
+    description: >-
+      For voice-design models (e.g. Qwen3-TTS VoiceDesign): describe the voice, e.g. "a warm Irish man in his
+      forties, relaxed and friendly". Adds a "Your described voice" choice.
+  clone_audio:
+    name: Recording to clone
+    description: >-
+      A 5-20 s WAV file of clear speech, for cloning models (e.g. Qwen3-TTS Base). Put it in this app's folder
+      (/addon_configs/<this app>/) and give its file name, e.g. my_voice.wav.
+  clone_text:
+    name: Transcript of the recording
+    description: Exactly what is said in the recording. Cloning needs both.
+  tts_language:
+    name: Text-to-speech language
+    description: Leave empty to let the model decide. Some models accept a language name, e.g. English.
+  languages:
+    name: Languages offered
+    description: >-
+      The languages Home Assistant may use with this app (codes like en, de, fr). Your voice assistant's
+      language must be in this list.
+  sentence_pause:
+    name: Pause between sentences
+    description: Seconds of silence added after each sentence.
+  log_level:
+    name: Log level
+    description: '"debug" logs every request and its timing.'
+network:
+  10300/tcp: Wyoming server for other machines (not needed inside Home Assistant)

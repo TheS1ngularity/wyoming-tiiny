@@ -1,0 +1,26 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r wyoming_tiiny/app/requirements.txt pytest
+      - name: Tests against a fake Tiiny
+        run: pytest -q
+      - name: Build the image
+        run: docker build -t wyoming-tiiny wyoming_tiiny

@@ -1,0 +1,549 @@
+"""End-to-end tests: a real Wyoming server and client, talking to a fake Tiiny gateway."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import socket
+import sys
+import time
+from contextlib import asynccontextmanager
+from functools import partial
+from pathlib import Path
+
+import pytest
+from wyoming.asr import Transcribe, Transcript
+from wyoming.audio import AudioChunk, AudioStart, AudioStop
+from wyoming.client import AsyncTcpClient
+from wyoming.error import Error
+from wyoming.info import Describe, Info
+from wyoming.server import AsyncServer
+from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, SynthesizeStop, SynthesizeStopped, SynthesizeVoice
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wyoming_tiiny" / "app"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fake_tiiny import KEY, FakeTiiny, wav  # noqa: E402
+from wyoming_tiiny import client as client_mod  # noqa: E402
+from wyoming_tiiny import handler as handler_mod  # noqa: E402
+from wyoming_tiiny import text  # noqa: E402
+from wyoming_tiiny.client import TiinyClient  # noqa: E402
+from wyoming_tiiny.handler import Service, TiinyEventHandler  # noqa: E402
+from wyoming_tiiny.settings import Settings  # noqa: E402
+
+CUSTOM = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+BASE = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+
+
+@pytest.fixture(autouse=True)
+def fast_retries(monkeypatch):
+    monkeypatch.setattr(client_mod, "RETRY_DELAYS", (0.01, 0.01))
+
+
+@pytest.fixture
+def fake():
+    f = FakeTiiny()
+    yield f
+    f.close()
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@asynccontextmanager
+async def running(fake, **overrides):
+    s = Settings(tiiny_url=fake.url, api_key=KEY, **overrides)
+    client = TiinyClient(s.tiiny_url, s.api_key)
+    port = free_port()
+    server = AsyncServer.from_uri(f"tcp://127.0.0.1:{port}")
+    task = asyncio.create_task(server.run(partial(TiinyEventHandler, Service(s, client))))
+    await asyncio.sleep(0.2)
+    try:
+        async with AsyncTcpClient("127.0.0.1", port) as wy:
+            yield wy
+    finally:
+        task.cancel()
+        await client.close()
+
+
+async def read_until(wy, stop_types, limit=500):
+    events = []
+    for _ in range(limit):
+        ev = await asyncio.wait_for(wy.read_event(), timeout=10)
+        events.append(ev)
+        if ev.type in stop_types:
+            break
+    return events
+
+
+# -- Describe -------------------------------------------------------------------------------------------------------
+def test_describe_lists_models_and_voices(fake):
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Describe().event())
+            info = Info.from_event(await wy.read_event())
+            assert [m.name for m in info.asr[0].models] == ["Qwen/Qwen3-ASR-1.7B"]
+            names = [v.name for v in info.tts[0].voices]
+            assert f"{CUSTOM}#vivian" in names and f"{CUSTOM}#uncle_fu" in names
+            assert not any(n.startswith(BASE) for n in names)  # no recording given: no cloned voice
+            assert info.tts[0].supports_synthesize_streaming
+            vivian = next(v for v in info.tts[0].voices if v.name == f"{CUSTOM}#vivian")
+            assert vivian.description == "Vivian (Qwen3-TTS-12Hz-1.7B-CustomVoice)"
+    asyncio.run(go())
+
+
+def test_describe_offers_cloned_voice_when_configured(fake):
+    async def go():
+        async with running(fake, clone_wav=wav(6.0), clone_text="This is my voice.") as wy:
+            await wy.write_event(Describe().event())
+            info = Info.from_event(await wy.read_event())
+            assert f"{BASE}#@clone" in [v.name for v in info.tts[0].voices]
+    asyncio.run(go())
+
+
+def test_describe_still_answers_when_tiiny_is_down():
+    async def go():
+        class Down:
+            url = "http://127.0.0.1:9"  # nothing listens
+        async with running(Down()) as wy:
+            await wy.write_event(Describe().event())
+            info = Info.from_event(await wy.read_event())
+            assert info.asr[0].models[0].name == "auto"
+            assert info.tts[0].voices[0].name == "auto#@default"
+    asyncio.run(go())
+
+
+# -- speech to text -------------------------------------------------------------------------------------------------
+async def send_audio(wy, rate=16000, channels=1, seconds=1.0):
+    await wy.write_event(Transcribe(language="en").event())
+    await wy.write_event(AudioStart(rate=rate, width=2, channels=channels).event())
+    chunk = b"\x00\x01" * channels * 1024
+    for _ in range(int(rate * seconds / 1024)):
+        await wy.write_event(AudioChunk(audio=chunk, rate=rate, width=2, channels=channels).event())
+    await wy.write_event(AudioStop().event())
+
+
+def test_transcribe(fake):
+    async def go():
+        async with running(fake) as wy:
+            await send_audio(wy, rate=48000, channels=2)  # converted to 16 kHz mono before sending
+            events = await read_until(wy, {"transcript", "error"})
+            assert Transcript.from_event(events[-1]).text == "turn on the kitchen lights"
+            body = fake.transcriptions[-1]
+            assert b'name="language"\r\n\r\nen' in body and b'name="model"\r\n\r\nQwen/Qwen3-ASR-1.7B' in body
+            riff = body.index(b"RIFF")
+            assert body[riff + 24:riff + 28] == (16000).to_bytes(4, "little")  # sample rate in the WAV header
+    asyncio.run(go())
+
+
+def test_transcribe_drops_language_hint_when_refused(fake):
+    fake.refuse_language = True
+
+    async def go():
+        async with running(fake) as wy:
+            for _ in range(2):
+                await send_audio(wy, seconds=0.3)
+                events = await read_until(wy, {"transcript", "error"})
+                assert events[-1].type == "transcript"
+            # first: with hint (refused), then without; the second recording goes straight without
+            assert [b'name="language"' in b for b in fake.transcriptions] == [True, False, False]
+    asyncio.run(go())
+
+
+def test_bad_key_gives_a_clear_error(fake):
+    async def go():
+        s = Settings(tiiny_url=fake.url, api_key="wrong")
+        c = TiinyClient(s.tiiny_url, s.api_key)
+        with pytest.raises(client_mod.TiinyError, match="API key|key"):
+            await c.models()
+        await c.close()
+    asyncio.run(go())
+
+
+# -- text to speech -------------------------------------------------------------------------------------------------
+def audio_of(events):
+    return b"".join(AudioChunk.from_event(e).audio for e in events if e.type == "audio-chunk")
+
+
+def test_streaming_speaks_sentence_by_sentence(fake):
+    async def go():
+        async with running(fake) as wy:
+            voice = SynthesizeVoice(name=f"{CUSTOM}#vivian")
+            await wy.write_event(SynthesizeStart(voice=voice).event())
+            for piece in ["**Sure!** The kitchen ", "lights are on now. Anything ", "else I can do for you"]:
+                await wy.write_event(SynthesizeChunk(text=piece).event())
+            await wy.write_event(Synthesize(text="ignored, the stream has it", voice=voice).event())
+            await wy.write_event(SynthesizeStop().event())
+            events = await read_until(wy, {"synthesize-stopped", "error"})
+            assert events[-1].type == "synthesize-stopped"
+            inputs = [r["input"] for r in fake.speech_requests]
+            assert inputs == ["Sure! The kitchen lights are on now. ", "Anything else I can do for you. "]
+            assert all(r["voice"] == "vivian" and r["model"] == CUSTOM for r in fake.speech_requests)
+            assert [e.type for e in events].count("audio-start") == 2
+            assert AudioStart.from_event(next(e for e in events if e.type == "audio-start")).rate == 24000
+            assert len(audio_of(events)) > 24000 * 2 * 2  # several seconds of audio
+    asyncio.run(go())
+
+
+def test_one_shot_synthesize_with_retry_and_default_voice(fake):
+    fake.fail_next_speech = 1  # the first request gets a 500, as up to TiinyOS 0.1.39
+
+    async def go():
+        async with running(fake, default_voice="ryan") as wy:
+            await wy.write_event(Synthesize(text="Good morning. It is sunny outside today.").event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            types = [e.type for e in events]
+            assert types[0] == "audio-start" and types[-1] == "audio-stop" and types.count("audio-start") == 1
+            assert [r["voice"] for r in fake.speech_requests] == ["ryan"] * 3  # failed + 2 sentences
+    asyncio.run(go())
+
+
+def test_unknown_speaker_falls_back_once_and_remembers(fake):
+    fake.fail_next_speech = 2  # two 500s first: the fallback must still be tried
+
+    async def go():
+        async with running(fake) as wy:
+            text_ = "Hello there, my friend. How are you doing today?"
+            await wy.write_event(Synthesize(text=text_, voice=SynthesizeVoice(name="nobody")).event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert events[-1].type == "audio-stop"
+            # 500, 500, 400 (no such speaker), then both sentences without a voice
+            assert ["voice" in r for r in fake.speech_requests] == [True, True, True, False, False]
+    asyncio.run(go())
+
+
+def test_cloned_voice_sends_recording_and_style(fake):
+    clip = wav(6.0)
+
+    async def go():
+        async with running(fake, clone_wav=clip, clone_text="This is my voice.", voice_style="cheerful") as wy:
+            await wy.write_event(Synthesize(text="Dinner is ready.", voice=SynthesizeVoice(name=f"{BASE}#@clone")).event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert events[-1].type == "audio-stop"
+            req = fake.speech_requests[-1]
+            assert base64.b64decode(req["ref_audio"]) == clip and req["ref_text"] == "This is my voice."
+            assert req["instruct"] == "cheerful" and req["model"] == BASE
+    asyncio.run(go())
+
+
+def test_speech_error_reaches_home_assistant(fake):
+    fake.fail_next_speech = 10
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Synthesize(text="This will not work.").event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert events[-1].type == "error" and "couldn't speak" in Error.from_event(events[-1]).text
+    asyncio.run(go())
+
+
+# -- text -----------------------------------------------------------------------------------------------------------
+def test_splitter_keeps_abbreviations_and_joins_short_bits():
+    s = text.SentenceSplitter()
+    out = s.add("Hi. Dr. Smith is at St. James today. The ")
+    out += s.add("weather is nice! Bye")
+    assert out == ["Hi. Dr. Smith is at St. James today.", "The weather is nice!"]
+    assert s.finish() == "Bye"
+
+
+def test_for_tiiny_cleans_and_terminates():
+    assert text.for_tiiny("**Lights** on 💡") == "Lights on. "
+    assert text.for_tiiny("Done!") == "Done! "
+    assert text.for_tiiny("See [the docs](http://x) now") == "See the docs now. "
+    assert text.for_tiiny("  ") == ""
+
+
+# -- settings -------------------------------------------------------------------------------------------------------
+def test_settings_from_options_env_and_flags(tmp_path, monkeypatch):
+    from wyoming_tiiny import settings as settings_mod
+
+    (tmp_path / "my_voice.wav").write_bytes(wav(6.0))
+    monkeypatch.setattr(settings_mod, "APP_CONFIG_DIR", tmp_path)
+    options = tmp_path / "options.json"
+    options.write_text('{"tiiny_url": "http://172.30.32.1:8766", "api_key": "k1", "languages": ["en", "de"], '
+                       '"clone_audio": "my_voice.wav", "clone_text": "Hello.", "sentence_pause": 0.3, "unknown": 1}')
+    monkeypatch.setenv("TIINY_API_KEY", "k2")
+    s = settings_mod.load(["--stt-model", "Qwen3-ASR-1.7B"], options_file=options)
+    assert s.api_key == "k2" and s.languages == ["en", "de"] and s.sentence_pause == 0.3
+    assert s.stt_model == "Qwen3-ASR-1.7B" and s.has_clone and not s.has_design
+
+
+# -- outages, errors and concurrency (from the review) --------------------------------------------------------------
+def test_error_mid_stream_ends_the_connection_without_speaking_again(fake):
+    fake.fail_next_speech = 10
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(SynthesizeStart().event())
+            await wy.write_event(SynthesizeChunk(text="The first sentence fails here. ").event())
+            await wy.write_event(Synthesize(text="The first sentence fails here.").event())  # HA's compat event
+            await wy.write_event(SynthesizeStop().event())
+            events = await read_until(wy, {"error"})
+            assert events[-1].type == "error"
+            assert await asyncio.wait_for(wy.read_event(), timeout=5) is None  # connection closed
+            assert len(fake.speech_requests) == 3  # 3 attempts, then nothing more
+    asyncio.run(go())
+
+
+def test_describe_is_quick_when_the_tiiny_hangs():
+    hung = socket.socket()
+    hung.bind(("127.0.0.1", 0))
+    hung.listen(8)  # accepts connections, never answers
+
+    class Hung:
+        url = f"http://127.0.0.1:{hung.getsockname()[1]}"
+
+    async def go():
+        async with running(Hung()) as wy:
+            for _ in range(2):
+                t0 = asyncio.get_running_loop().time()
+                await wy.write_event(Describe().event())
+                info = Info.from_event(await asyncio.wait_for(wy.read_event(), timeout=10))
+                assert asyncio.get_running_loop().time() - t0 < 4.5  # Home Assistant allows 5 s
+                assert info.tts[0].voices
+    asyncio.run(go())
+    hung.close()
+
+
+def test_two_satellites_at_once_are_queued_per_model(fake):
+    fake.speech_delay = 0.2
+
+    async def speak_once(wy):
+        await wy.write_event(Synthesize(text="Good evening, everyone at home.").event())
+        return await read_until(wy, {"audio-stop", "error"})
+
+    async def go():
+        async with running(fake) as wy1:
+            port = wy1.port
+            async with AsyncTcpClient("127.0.0.1", port) as wy2:
+                results = await asyncio.gather(speak_once(wy1), speak_once(wy2))
+        assert all(r[-1].type == "audio-stop" for r in results)
+        assert fake.max_active == 1
+    asyncio.run(go())
+
+
+def test_near_empty_audio_is_retried(fake):
+    fake.short_audio_next = 1
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Synthesize(text="The washing machine has finished.").event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert events[-1].type == "audio-stop" and len(fake.speech_requests) == 2
+    asyncio.run(go())
+
+
+def test_same_connection_handles_two_answers(fake):
+    async def go():
+        async with running(fake) as wy:
+            for sentence in ("First answer is here.", "Second answer is here."):
+                await wy.write_event(Synthesize(text=sentence).event())
+                assert (await read_until(wy, {"audio-stop", "error"}))[-1].type == "audio-stop"
+            assert [r["input"] for r in fake.speech_requests] == ["First answer is here. ", "Second answer is here. "]
+    asyncio.run(go())
+
+
+def test_silence_is_not_sent_to_the_tiiny(fake):
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Transcribe(language="en").event())
+            await wy.write_event(AudioStart(rate=16000, width=2, channels=1).event())
+            await wy.write_event(AudioStop().event())
+            events = await read_until(wy, {"transcript", "error"})
+            assert Transcript.from_event(events[-1]).text == "" and not fake.transcriptions
+    asyncio.run(go())
+
+
+def test_wav_with_streaming_header():
+    data = bytearray(wav(1.0))
+    data[40:44] = (0).to_bytes(4, "little")  # data size 0, as streaming servers write it
+    rate, width, channels, pcm = client_mod.wav_info(bytes(data))
+    assert (rate, width, channels) == (24000, 2, 1) and len(pcm) == 48000
+
+
+def test_splitter_cjk_times_lists_and_long_text():
+    def split(chunks):
+        s = text.SentenceSplitter()
+        out = [x for c in chunks for x in s.add(c)]
+        return out + ([s.finish()] if s.buffer.strip() else [])
+
+    assert split(["好的，我已经打开了厨房的灯。", "还有什么需要帮忙的吗？"]) == ["好的，我已经打开了厨房的灯。", "还有什么需要帮忙的吗？"]
+    assert split(["Alarm set for 7 a.m. tomorrow morning. Anything else?"]) == [
+        "Alarm set for 7 a.m. tomorrow morning.", "Anything else?"]
+    assert split(["Here are the steps:\n1. Open the door.\n2. Close it again."]) == [
+        "Here are the steps:", "1. Open the door.", "2. Close it again."]
+    long_parts = split(["word " * 200])
+    assert len(long_parts) > 2 and all(len(p) <= text.MAX_CHARS for p in long_parts)
+
+
+def test_cleaning_keeps_meaning():
+    assert text.for_tiiny("2 * 3 is six") == "2 * 3 is six. "
+    assert text.for_tiiny("- 5 degrees outside") == "- 5 degrees outside. "
+    assert text.for_tiiny("- milk") == "milk. "
+    assert text.for_tiiny("You need these items:") == "You need these items. "
+
+
+def test_clone_recording_is_shrunk(tmp_path):
+    import wave as wavemod
+    from wyoming_tiiny import settings as settings_mod
+
+    path = tmp_path / "big.wav"
+    with wavemod.open(str(path), "wb") as w:  # 40 s of 48 kHz stereo
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(b"\x01\x00" * 2 * 48000 * 40)
+    data = settings_mod.read_clone(str(path))
+    rate, width, channels, pcm = client_mod.wav_info(data)
+    assert (rate, width, channels) == (24000, 2, 1) and len(pcm) == 24000 * 2 * 20
+
+
+# -- hardening before the first release (security review) -----------------------------------------------------------
+def test_key_with_stray_whitespace_still_works(fake):
+    async def go():
+        for key in (KEY + " ", KEY + "\n", " " + KEY + "\r\n"):
+            c = TiinyClient(fake.url + " \n", key)
+            assert await c.models()
+            await c.close()
+    asyncio.run(go())
+
+
+def test_bad_key_is_never_shown(fake, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    async def go():
+        for key in ("FAKEKEY123\x00", "FAKE\x07KEY123", "FAKEKEY123\u00e9"):
+            c = TiinyClient(fake.url, key)  # no crash at start-up
+            with pytest.raises(client_mod.TiinyError, match="refused the API key") as err:
+                await c.models()  # sent without a key, so the fake answers 401
+            assert "FAKE" not in str(err.value)
+            await c.close()
+    asyncio.run(go())
+    assert "FAKE" not in caplog.text and caplog.text.count(client_mod.BAD_KEY_MESSAGE) == 3
+    # Should an HTTP library ever quote the header (or a user:password@ address) in an error, it is hidden too.
+    leak = client_mod._describe(ValueError("Illegal header value b'Bearer FAKE\\x00KEY123', http://u:pw@tiiny"),
+                                "FAKEKEY123")
+    assert "FAKE" not in leak and "pw" not in leak and "Bearer ***" in leak
+
+
+def test_settings_strip_and_hide_the_key(tmp_path, monkeypatch):
+    from wyoming_tiiny import settings as settings_mod
+
+    monkeypatch.setenv("TIINY_API_KEY", " FAKEKEY123\n")
+    monkeypatch.setenv("TIINY_URL", " http://tiiny.local \n")
+    s = settings_mod.load([], options_file=tmp_path / "missing.json")
+    assert s.api_key == "FAKEKEY123" and s.tiiny_url == "http://tiiny.local"
+    assert "secret" not in repr(Settings(api_key="secret", clone_wav=b"secret"))
+    assert client_mod.redact_url("http://user:p@ss@tiiny.local/v1") == "http://tiiny.local/v1"
+
+
+def test_odd_audio_format_is_refused_before_converting(fake):
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Transcribe(language="en").event())
+            await wy.write_event(AudioStart(rate=16000, width=2, channels=1).event())
+            await wy.write_event(AudioChunk(audio=bytes(640), rate=1, width=2, channels=1).event())
+            events = await read_until(wy, {"transcript", "error"})
+            assert events[-1].type == "error" and "Unsupported audio" in Error.from_event(events[-1]).text
+            assert not fake.transcriptions
+    asyncio.run(go())
+
+
+def test_too_long_recording_is_refused(fake, monkeypatch):
+    monkeypatch.setattr(handler_mod, "MAX_SPEECH_SECONDS", 1)
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Transcribe(language="en").event())
+            await wy.write_event(AudioStart(rate=16000, width=2, channels=1).event())
+            for _ in range(16):  # 16 x 1024 samples is just over 1 s; then stop, the server closes the connection
+                await wy.write_event(AudioChunk(audio=bytes(2048), rate=16000, width=2, channels=1).event())
+            events = await read_until(wy, {"transcript", "error"})
+            assert events[-1].type == "error" and "longer than 1 seconds" in Error.from_event(events[-1]).text
+            assert not fake.transcriptions
+    asyncio.run(go())
+
+
+def test_long_answer_is_cut_at_the_cap(fake, monkeypatch, caplog):
+    monkeypatch.setattr(handler_mod, "MAX_ANSWER_CHARS", 60)
+    long_text = "This first sentence is spoken. " + "This part is far beyond the cap and dropped. " * 20
+
+    def spoken():
+        out = "".join(r["input"] for r in fake.speech_requests)
+        fake.speech_requests.clear()
+        return out
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Synthesize(text=long_text).event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert events[-1].type == "audio-stop"
+            one_shot = spoken()
+            assert one_shot.startswith("This first sentence is spoken. ") and len(one_shot) <= 64  # 60 + ". " x 2
+            await wy.write_event(SynthesizeStart().event())
+            for _ in range(10):  # counted across chunks
+                await wy.write_event(SynthesizeChunk(text=long_text[:40]).event())
+            await wy.write_event(SynthesizeStop().event())
+            events = await read_until(wy, {"synthesize-stopped", "error"})
+            assert events[-1].type == "synthesize-stopped" and "audio-stop" in [e.type for e in events]
+            assert len(spoken()) <= 64
+    asyncio.run(go())
+    assert caplog.text.count("longer than 60 characters") == 2  # one warning per answer
+
+
+def test_splitter_is_fast_on_many_abbreviations():
+    t0 = time.monotonic()
+    text.SentenceSplitter().add("Dr. " * 50_000)
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_voice_naming_a_chat_or_unknown_model_uses_the_default_voice_model(fake):
+    async def go():
+        async with running(fake) as wy:
+            for name in ("Qwen/Qwen4-35B-A3B#x", "made/up-model#vivian"):
+                await wy.write_event(Synthesize(text="The front door is locked.", voice=SynthesizeVoice(name=name)).event())
+                assert (await read_until(wy, {"audio-stop", "error"}))[-1].type == "audio-stop"
+            assert len(fake.speech_requests) >= 2 and all(r["model"] == CUSTOM for r in fake.speech_requests)
+    asyncio.run(go())
+
+
+def test_request_queued_too_long_gives_up(fake, monkeypatch):
+    fake.speech_delay = 1.2
+    monkeypatch.setattr(client_mod, "QUEUE_TIMEOUT", 0.2)
+    monkeypatch.setattr(client_mod, "DEADLINE", 1.6)  # overall 1.8 s: the first fits, the one queued behind doesn't
+
+    async def speak_once(wy):
+        await wy.write_event(Synthesize(text="Good evening, everyone at home.").event())
+        return (await read_until(wy, {"audio-stop", "error"}))[-1]
+
+    async def go():
+        async with running(fake) as wy1:
+            async with AsyncTcpClient("127.0.0.1", wy1.port) as wy2:
+                last = await asyncio.gather(speak_once(wy1), speak_once(wy2))
+        assert sorted(e.type for e in last) == ["audio-stop", "error"]
+        assert "took too long" in Error.from_event(next(e for e in last if e.type == "error")).text
+    asyncio.run(go())
+
+
+def test_describe_answers_in_time_when_capabilities_hang(fake):
+    fake.capabilities_delay = 6
+
+    async def go():
+        async with running(fake) as wy:
+            for limit in (4.5, 1.0):  # the second Describe remembers the failure and doesn't wait again
+                t0 = asyncio.get_running_loop().time()
+                await wy.write_event(Describe().event())
+                info = Info.from_event(await asyncio.wait_for(wy.read_event(), timeout=10))
+                assert asyncio.get_running_loop().time() - t0 < limit
+                assert f"{CUSTOM}#vivian" in [v.name for v in info.tts[0].voices]  # from the known speaker list
+    asyncio.run(go())
+
+
+def test_one_queue_per_model_whatever_its_name():
+    c = TiinyClient("http://127.0.0.1:9")
+    assert c._lock(CUSTOM) is c._lock(CUSTOM.split("/")[-1].lower())
+    asyncio.run(c.close())

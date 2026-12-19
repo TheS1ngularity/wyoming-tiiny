@@ -1,0 +1,51 @@
+# On every push, every pull request and once a week:
+#   pip-audit  - fails if a dependency in a requirements file has a known vulnerability.
+#   secrets    - gitleaks scans the full git history for committed keys.
+name: dependency-audit
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, catches advisories published since the last push
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Audit every requirements file
+        shell: bash
+        run: |
+          mapfile -t reqs < <(git ls-files '*requirements*.txt')
+          if [ ${#reqs[@]} -eq 0 ]; then echo "No requirements files, skipping."; exit 0; fi
+          pip install --quiet pip-audit
+          status=0
+          for r in "${reqs[@]}"; do
+            echo "Auditing $r"
+            pip-audit -r "$r" || status=1
+          done
+          exit $status
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # On pull requests gitleaks-action lists the PR commits through the API, which needs pull-requests: read.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # whole history: a key deleted later is still leaked
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

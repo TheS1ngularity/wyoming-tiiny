@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.1.0
+
+- First release: speech to text and streaming text to speech on a Tiiny, through the Tiiny Control Panel's gateway
+  or the Tiiny itself.
+- Voices: every built-in speaker, a voice described in words, and a voice cloned from a recording.
+- Handles known Tiiny behaviour: retries failed speech, adds the sentence ending some voice models need, drops a
+  language hint when the speech-recognition model refuses it, and falls back to the model's own voice for an unknown
+  speaker.
+- Announces itself to Home Assistant, which then offers to add it.
+- Robust when the Tiiny is slow or away: quick model-list timeout, the last voice list is kept, requests to a model
+  are queued, an error ends the request cleanly, and a request gives up after two minutes at most (one minute
+  waiting its turn, one minute for the Tiiny to answer).
+- Safe on an open network port: recordings longer than 60 seconds and unusual audio formats are refused, only the
+  first 5,000 characters of an answer are spoken, and a voice can only choose one of the Tiiny's speech models.
+- The API key is never shown in the log or in an error. A key pasted with a stray space or line break still works;
+  a key with characters a key can't have gets a clear message instead of a crash.
+- Sentences split correctly for Chinese/Japanese, times like "7 a.m.", numbered lists and long text without full
+  stops. The cloned-voice recording is converted to 24 kHz mono and cut to 20 s.

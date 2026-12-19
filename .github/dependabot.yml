@@ -1,0 +1,18 @@
+# Weekly version updates. Security updates are switched on in the repository settings.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/wyoming_tiiny/app"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "docker"
+    directory: "/wyoming_tiiny"
+    schedule:
+      interval: "weekly"
+
+  # Keeps the action versions in .github/workflows current.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>How Wyoming Tiiny fits together</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #2d3142;
+      --color-ink:     #f5f5f5;
+      --color-muted:   #bfc0c0;
+      --color-accent:  #f08a59;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1280px; width: 100%; min-width: 0; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 1280px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · Wyoming Tiiny</p>
+    <h1>How Wyoming Tiiny fits together</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-dark-title architecture-dark-desc">
+        <title id="architecture-dark-title">How Wyoming Tiiny fits together</title>
+        <desc id="architecture-dark-desc">Architecture diagram: voice satellites send audio to Home Assistant, which talks over the Wyoming protocol to the Wyoming Tiiny app on the same Home Assistant box; the app sends speech requests to the Tiiny Control Panel gateway on port 8766 (or optionally straight to the Tiiny on port 80), which forwards them to the speech-recognition and voice models on the Tiiny AI Pocket Lab, while Home Assistant's conversation agent reaches the chat model through the same gateway.</desc>
+        <defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+<marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+<marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#739fdf"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#2d3142"/>
+
+        <!-- Zones: the Home Assistant box, and Home Assistant itself inside it -->
+        <rect x="200" y="112" width="824" height="448" rx="8" fill="rgba(245,245,245,0.02)" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <rect x="216" y="116" width="108" height="12" rx="2" fill="#2d3142"/>
+        <text x="270" y="125" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">HOME ASSISTANT BOX</text>
+        <rect x="216" y="144" width="360" height="400" rx="8" fill="rgba(245,245,245,0.02)" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <rect x="232" y="148" width="88" height="12" rx="2" fill="#2d3142"/>
+        <text x="276" y="157" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">HOME ASSISTANT</text>
+        <!-- Connectors (before nodes) -->
+        <line x1="168" y1="352" x2="232" y2="352" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <path d="M 360,340 H 472 Q 480,340 480,332 V 240" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+        <path d="M 360,364 H 472 Q 480,364 480,372 V 464" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+        <line x1="560" y1="208" x2="640" y2="208" stroke="#f08a59" stroke-width="1.4" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+        <line x1="800" y1="208" x2="880" y2="208" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <line x1="1008" y1="208" x2="1064" y2="208" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <line x1="1008" y1="352" x2="1064" y2="352" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <path d="M 760,152 V 136 Q 760,128 768,128 H 1064" fill="none" stroke="#739fdf" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <line x1="560" y1="496" x2="880" y2="496" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <line x1="1008" y1="496" x2="1064" y2="496" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Arrow labels -->
+        <rect x="180" y="332" width="40" height="12" rx="2" fill="#2d3142"/>
+        <text x="200" y="341" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">AUDIO</text>
+        <rect x="576" y="188" width="48" height="12" rx="2" fill="#2d3142"/>
+        <text x="600" y="197" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WYOMING</text>
+        <rect x="570" y="216" width="60" height="12" rx="2" fill="#2d3142"/>
+        <text x="600" y="225" fill="#f08a59" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">TCP 10300</text>
+        <rect x="810" y="188" width="60" height="12" rx="2" fill="#2d3142"/>
+        <text x="840" y="197" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PORT 8766</text>
+        <rect x="804" y="216" width="72" height="12" rx="2" fill="#2d3142"/>
+        <text x="840" y="225" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">/v1/audio/*</text>
+        <rect x="890" y="136" width="108" height="12" rx="2" fill="#2d3142"/>
+        <text x="944" y="145" fill="#739fdf" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">OR DIRECT, PORT 80</text>
+        <rect x="656" y="476" width="152" height="12" rx="2" fill="#2d3142"/>
+        <text x="732" y="485" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CHAT · OLLAMA / OPENAI API</text>
+        <!-- Nodes (after connectors) -->
+        <rect x="40" y="312" width="128" height="80" rx="6" fill="#2d3142"/>
+        <rect x="40" y="312" width="128" height="80" rx="6" fill="rgba(191,192,192,0.10)" stroke="#949eb2" stroke-width="1"/>
+        <rect x="48" y="320" width="36" height="12" rx="2" fill="none" stroke="rgba(148,158,178,0.45)" stroke-width="0.8"/>
+        <text x="66" y="329" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">INPUT</text>
+        <text x="104" y="350" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Satellites</text>
+        <text x="104" y="368" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Voice PE,</text>
+        <text x="104" y="382" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">phone app, others</text>
+        <rect x="232" y="320" width="128" height="64" rx="6" fill="#2d3142"/>
+        <rect x="232" y="320" width="128" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="296" y="357" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Assist pipeline</text>
+        <rect x="400" y="176" width="160" height="64" rx="6" fill="#2d3142"/>
+        <rect x="400" y="176" width="160" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="480" y="205" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Wyoming integration</text>
+        <text x="480" y="223" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">offered by discovery</text>
+        <rect x="400" y="464" width="160" height="64" rx="6" fill="#2d3142"/>
+        <rect x="400" y="464" width="160" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="480" y="493" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Conversation agent</text>
+        <text x="480" y="511" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">e.g. Ollama integration</text>
+        <rect x="640" y="152" width="160" height="112" rx="6" fill="#2d3142"/>
+        <rect x="640" y="152" width="160" height="112" rx="6" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+        <rect x="648" y="160" width="52" height="12" rx="2" fill="none" stroke="rgba(240,138,89,0.50)" stroke-width="0.8"/>
+        <text x="674" y="169" fill="#f08a59" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">THIS APP</text>
+        <text x="720" y="192" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Wyoming Tiiny</text>
+        <text x="720" y="210" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">speech to text: one WAV</text>
+        <text x="720" y="224" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">speaks each sentence</text>
+        <text x="720" y="238" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">one request per model</text>
+        <text x="720" y="252" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">up to 3 tries</text>
+        <rect x="880" y="168" width="128" height="368" rx="6" fill="#2d3142"/>
+        <rect x="880" y="168" width="128" height="368" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <rect x="888" y="176" width="64" height="12" rx="2" fill="none" stroke="rgba(148,158,178,0.45)" stroke-width="0.8"/>
+        <text x="920" y="185" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">RECOMMENDED</text>
+        <text x="944" y="335" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Tiiny Control</text>
+        <text x="944" y="351" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Panel gateway</text>
+        <text x="944" y="369" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">one key per app,</text>
+        <text x="944" y="383" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">unlocks the Tiiny,</text>
+        <text x="944" y="397" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">loads models</text>
+        <rect x="1064" y="104" width="176" height="440" rx="6" fill="#2d3142"/>
+        <rect x="1064" y="104" width="176" height="440" rx="6" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <rect x="1072" y="112" width="44" height="12" rx="2" fill="none" stroke="rgba(148,158,178,0.45)" stroke-width="0.8"/>
+        <text x="1094" y="121" fill="#949eb2" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DEVICE</text>
+        <text x="1152" y="148" fill="#f5f5f5" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Tiiny AI Pocket Lab</text>
+        <text x="1152" y="164" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">on the home network</text>
+        <rect x="1072" y="194" width="160" height="28" rx="4" fill="rgba(245,245,245,0.05)" stroke="#bfc0c0" stroke-width="0.8"/>
+        <text x="1152" y="211.5" fill="#f5f5f5" font-size="10" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">speech-recognition model</text>
+        <rect x="1072" y="338" width="160" height="28" rx="4" fill="rgba(245,245,245,0.05)" stroke="#bfc0c0" stroke-width="0.8"/>
+        <text x="1152" y="355.5" fill="#f5f5f5" font-size="10" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">voice model</text>
+        <rect x="1072" y="482" width="160" height="28" rx="4" fill="rgba(245,245,245,0.05)" stroke="#bfc0c0" stroke-width="0.8"/>
+        <text x="1152" y="499.5" fill="#f5f5f5" font-size="10" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">chat model</text>
+        <!-- Legend strip -->
+        <line x1="40" y1="600" x2="1240" y2="600" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+        <text x="40" y="635" fill="#bfc0c0" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND</text>
+        <rect x="112" y="627" width="14" height="10" rx="2" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+        <text x="132" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">This app</text>
+        <rect x="191" y="627" width="14" height="10" rx="2" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+        <text x="211" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Runs on the Home Assistant box</text>
+        <rect x="367" y="627" width="14" height="10" rx="2" fill="rgba(191,192,192,0.10)" stroke="#949eb2" stroke-width="1"/>
+        <text x="387" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Satellite</text>
+        <rect x="450" y="627" width="14" height="10" rx="2" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+        <text x="470" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Tiiny device</text>
+        <line x1="546" y1="632" x2="574" y2="632" stroke="#f08a59" stroke-width="1.4" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+        <text x="582" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Wyoming</text>
+        <line x1="636" y1="632" x2="664" y2="632" stroke="#739fdf" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="672" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">HTTP, speech (main route)</text>
+        <line x1="806" y1="632" x2="834" y2="632" stroke="#739fdf" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <text x="842" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Optional direct route</text>
+        <line x1="958" y1="632" x2="986" y2="632" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="994" y="635" fill="#bfc0c0" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Audio, chat and other links</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>
