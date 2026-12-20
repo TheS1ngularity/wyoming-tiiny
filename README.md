@@ -37,7 +37,7 @@ Community project, not affiliated with Tiiny AI.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/voice-command-dark.png">
   <img src="docs/diagrams/voice-command-light.png" width="100%"
-       alt="One voice command, step by step: the Voice PE streams microphone audio to Home Assistant. Home Assistant sends it to Wyoming Tiiny, which posts one WAV to /v1/audio/transcriptions and returns the transcript. Home Assistant's conversation agent asks the chat model through the gateway and the answer streams back. For each complete sentence, Wyoming Tiiny posts it to /v1/audio/speech and sends the audio back, and the Voice PE plays it while the next sentence is made. It ends with synthesize-stop and synthesize-stopped.">
+       alt="One voice command, step by step: the Voice PE streams microphone audio to Home Assistant. Home Assistant sends it to Wyoming Tiiny, which posts one WAV to /v1/audio/transcriptions and returns the transcript. Home Assistant's conversation agent asks the chat model through the gateway and the answer streams back. Home Assistant passes the answer to Wyoming Tiiny as it is written and ends with synthesize-stop. Wyoming Tiiny then posts the whole answer to /v1/audio/speech in one streamed request, passes the audio on as the WAV arrives in pieces, with silences over 0.5 s shortened, and the Voice PE plays it while the rest is still being made. It ends with synthesize-stopped. Answers over 1,500 characters go as a few requests, and the Send speech setting can keep one request per sentence.">
 </picture>
 
 </details>
