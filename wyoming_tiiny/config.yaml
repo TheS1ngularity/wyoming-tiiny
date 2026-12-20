@@ -1,5 +1,5 @@
 name: Wyoming Tiiny
-version: "0.1.1"
+version: "0.2.0"
 slug: wyoming_tiiny
 description: Speech to text and text to speech on a Tiiny AI device, for Home Assistant's voice assistants
 url: https://github.com/TheS1ngularity/wyoming-tiiny
@@ -33,6 +33,8 @@ options:
   tts_language: ""
   languages:
     - en
+  speak_by: answer
+  max_silence: 0.5
   sentence_pause: 0.15
   log_level: info
 schema:
@@ -49,5 +51,7 @@ schema:
   tts_language: str?
   languages:
     - str
+  speak_by: list(answer|sentence)
+  max_silence: float(0,5)
   sentence_pause: float(0,2)
   log_level: list(debug|info|warning|error)

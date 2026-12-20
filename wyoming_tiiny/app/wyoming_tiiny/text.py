@@ -1,8 +1,9 @@
 """Text handling for speech: cleaning what the language model wrote, and cutting it into sentences.
 
-Why sentences: Home Assistant streams the conversation agent's answer to us as it is generated. Speaking each sentence
-as soon as it is complete means the satellite starts talking after the first sentence instead of after the whole
-answer. It also keeps each request to the Tiiny short.
+Why sentences: each sentence is cleaned on its own and gets its closing punctuation, so the pauses between sentences
+(and list items) survive when a whole answer goes to the Tiiny in one request. A very long answer is cut between
+sentences into a few requests. With speak_by "sentence" every sentence is its own request, spoken as soon as it is
+complete; the Tiiny then restarts its melody in every sentence, which is why that's no longer the default.
 
 Why cleaning: several Tiiny voice models answered HTTP 500 unless the text ended with punctuation followed by a space
 ("How are you." failed, "How are you. " worked; TiinyOS 1.0.3). Markdown and emoji that an LLM sprinkles in are
@@ -54,6 +55,25 @@ def for_tiiny(text: str) -> str:
     if not stripped or stripped[-1] not in _TERMINAL:
         text += "。" if _CJK.search(text[-1:]) else "."
     return text + " "
+
+
+def sentences(text: str) -> list[str]:
+    """A whole text as sentences, each ready for /v1/audio/speech (see for_tiiny)."""
+    splitter = SentenceSplitter()
+    parts = splitter.add(text) + [splitter.finish()]
+    return [s for s in map(for_tiiny, parts) if s]
+
+
+def pieces(text: str, max_chars: int) -> list[str]:
+    """A whole text as few requests as possible: its sentences, each ready for /v1/audio/speech, joined up to
+    max_chars characters per request and cut only between sentences."""
+    out: list[str] = []
+    for sentence in sentences(text):
+        if out and len(out[-1]) + len(sentence) <= max_chars:
+            out[-1] += sentence
+        else:
+            out.append(sentence)
+    return out
 
 
 def _cut_long(sentence: str) -> list[str]:

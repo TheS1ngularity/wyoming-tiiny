@@ -24,6 +24,7 @@ OPTIONS_FILE = Path("/data/options.json")
 # Where a Home Assistant app sees its own folder under /addon_configs (map: addon_config).
 APP_CONFIG_DIR = Path("/config")
 DEFAULT_LANGUAGES = ["en"]
+SPEAK_BY = ("answer", "sentence")  # the first is the default
 
 
 @dataclass
@@ -41,7 +42,9 @@ class Settings:
     clone_text: str = ""
     tts_language: str = ""
     languages: list[str] = field(default_factory=lambda: list(DEFAULT_LANGUAGES))
-    sentence_pause: float = 0.15
+    speak_by: str = "answer"  # "answer": the whole answer in one request; "sentence": one request per sentence
+    max_silence: float = 0.5  # longer silences in the speech are shortened to this; 0 = off
+    sentence_pause: float = 0.15  # only with speak_by "sentence"
     log_level: str = "info"
     clone_wav: Optional[bytes] = field(default=None, repr=False)  # the clip itself, read at start
 
@@ -69,6 +72,8 @@ _FIELDS = {
     "clone_text": ("CLONE_TEXT", str),
     "tts_language": ("TTS_LANGUAGE", str),
     "languages": ("LANGUAGES", list),
+    "speak_by": ("SPEAK_BY", str),
+    "max_silence": ("MAX_SILENCE", float),
     "sentence_pause": ("SENTENCE_PAUSE", float),
     "log_level": ("LOG_LEVEL", str),
 }
@@ -116,6 +121,10 @@ def load(argv: Optional[list[str]] = None, options_file: Path = OPTIONS_FILE) ->
     # A key or address pasted with a stray space or line break: the device never has those.
     settings.api_key, settings.tiiny_url = settings.api_key.strip(), settings.tiiny_url.strip()
     settings.languages = settings.languages or list(DEFAULT_LANGUAGES)
+    settings.speak_by = settings.speak_by.strip().lower()
+    if settings.speak_by not in SPEAK_BY:
+        _LOGGER.error("Ignoring the setting speak_by=%r: it must be one of %s", settings.speak_by, ", ".join(SPEAK_BY))
+        settings.speak_by = SPEAK_BY[0]
     settings.clone_wav = read_clone(settings.clone_audio)
     return settings
 
@@ -126,7 +135,7 @@ CLONE_MAX_SECONDS = 20.0
 
 def read_clone(path_text: str) -> Optional[bytes]:
     """The recording a voice is cloned from, as a 24 kHz mono 16-bit WAV of at most 20 s (it is sent with every
-    sentence, so a big file would slow every answer). A relative name is looked up in the app's own config folder."""
+    speech request, so a big file would slow every answer). A relative name is looked up in the app's own config folder."""
     if not path_text.strip():
         return None
     path = Path(path_text.strip())

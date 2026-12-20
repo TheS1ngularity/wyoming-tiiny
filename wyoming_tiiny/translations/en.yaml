@@ -53,9 +53,22 @@ configuration:
     description: >-
       The languages Home Assistant may use with this app (codes like en, de, fr). Your voice assistant's
       language must be in this list.
+  speak_by:
+    name: Send speech
+    description: >-
+      "answer" (recommended) sends the whole answer to the Tiiny at once, so the voice flows naturally; the audio
+      still starts playing while the rest is being made. "sentence" sends one sentence at a time, as before
+      version 0.2.0: it starts sooner on long answers, but the voice restarts in every sentence.
+  max_silence:
+    name: Longest silence
+    description: >-
+      Seconds. Any longer silence in the spoken answer (the Tiiny's voices pause for over a second) is shortened
+      to this. 0 keeps the silences as they are.
   sentence_pause:
     name: Pause between sentences
-    description: Seconds of silence added after each sentence.
+    description: >-
+      Seconds of silence added after each sentence. Only with "Send speech" set to "sentence"; with "answer" the
+      voice makes its own pauses.
   log_level:
     name: Log level
     description: '"debug" logs every request and its timing.'

@@ -7,8 +7,8 @@ what the assistant thinks and how it answers.
 - **Speech to text** with any speech-recognition model the Tiiny has loaded (Qwen3-ASR, Whisper, Parakeet, ...).
 - **Text to speech** with any voice model (Qwen3-TTS, Kokoro, Supertonic, MOSS-TTS, ...): their built-in speakers,
   a voice you **describe in words**, or **your own voice cloned** from a short recording.
-- **Streaming**: each sentence is spoken as soon as the assistant has written it, so a Voice PE starts talking
-  before the whole answer exists.
+- **Natural speech**: the whole answer goes to the Tiiny at once, so the voice flows from one sentence to the next,
+  and its audio plays while the rest is still being made. Long silences are shortened.
 
 ## Before you start
 
@@ -42,6 +42,20 @@ If a newly loaded model's voices don't show up in the list, reload the Wyoming i
 
 Only clone voices you have the right to use.
 
+## How the answer is spoken
+
+- **Send speech** *answer* (the default): when the assistant has finished writing its answer, the whole answer goes
+  to the Tiiny in one request, and the audio starts playing about a second later, while the rest is still being
+  made. The Tiiny's voices restart their melody (and pause) at the start of every request, so one request per
+  answer sounds much more natural than one per sentence. An answer longer than 1,500 characters goes as a few
+  requests, cut between sentences.
+- **Send speech** *sentence*: each sentence goes as soon as the assistant has written it, as before version 0.2.0.
+  A long answer starts playing sooner, but the voice restarts in every sentence. **Pause between sentences** only
+  applies here; with *answer* the voice makes its own pauses.
+- **Longest silence** (0.5 s by default): the Tiiny's voices leave pauses of over a second, for example between
+  sentences. Any silence longer than this, at the start, in the middle or at the end, is shortened to it. Set 0 to
+  keep them.
+
 ## Good to know
 
 - The Tiiny answers one request at a time per model, and models share its processor. If other apps use the Tiiny
@@ -52,7 +66,9 @@ Only clone voices you have the right to use.
   that's fine.
 - Requests to one model are queued, because the Tiiny handles one at a time. If the Tiiny hangs, a request gives up
   after two minutes at most: up to one minute waiting its turn, then up to one minute for the Tiiny to answer. A
-  spoken answer is sent sentence by sentence, and each sentence is one such request.
+  spoken answer is usually one such request (with *sentence*, each sentence is one).
+- If the Tiiny fails before any audio has played, the request is tried again. If it fails part-way through an
+  answer, what was said stays said and the assistant reports an error.
 - A recording longer than 60 seconds is refused, and only the first 5,000 characters of an answer are spoken.
 - Set **Log level** to *debug* to see each request, what was heard and how long it took. At *info* the log doesn't
   contain what you said.

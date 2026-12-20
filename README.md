@@ -10,10 +10,13 @@ too, and the whole voice pipeline runs on the Tiiny, with nothing sent to the cl
   (Qwen3-TTS, Kokoro, Supertonic, MOSS-TTS, ...).
 - Every built-in speaker appears in Home Assistant's voice list. You can also add a voice **described in words**, or
   **your own voice cloned** from a short recording.
-- Streams speech sentence by sentence, so a Voice PE starts talking while the assistant is still writing its answer.
+- Sends the whole answer to the Tiiny in one request, so the voice flows from sentence to sentence, and streams the
+  audio back, so a Voice PE starts talking about a second later, while the rest is still being made.
 - Deals with known Tiiny behaviour:
   - queues requests per model;
   - retries failed speech requests;
+  - restarts the voice's melody in every request (hence one request per answer);
+  - shortens the long silences its voices leave between sentences;
   - adds the sentence ending some voice models need;
   - drops the language hint for models that refuse it;
   - falls back to the model's own voice for an unknown speaker.
@@ -184,7 +187,9 @@ a flag: a flag shows up in the machine's process list.
 | `VOICE_STYLE` | | Speaking style for described and cloned voices |
 | `TTS_LANGUAGE` | | Language sent to the voice model; empty lets it decide |
 | `LANGUAGES` | `en` | Languages offered to Home Assistant, space-separated |
-| `SENTENCE_PAUSE` | `0.15` | Seconds of silence after each sentence |
+| `SPEAK_BY` | `answer` | `answer`: the whole answer in one streamed request; `sentence`: one request per sentence, as before 0.2.0 |
+| `MAX_SILENCE` | `0.5` | Silences in the speech longer than this many seconds are shortened to it; `0` keeps them |
+| `SENTENCE_PAUSE` | `0.15` | Seconds of silence after each sentence (only with `SPEAK_BY=sentence`) |
 | `LOG_LEVEL` | `info` | `debug` logs every request, what was heard and the timing |
 | `WYOMING_URI` | `tcp://0.0.0.0:10300` | Where the Wyoming server listens |
 
@@ -212,8 +217,8 @@ pytest
 ```
 
 The tests run a real Wyoming server and client against a fake Tiiny (`tests/fake_tiiny.py`). The fake reproduces
-the device's measured speech behaviour: random 500s, truncated audio, refused language hints, unknown speakers and
-one request at a time.
+the device's measured speech behaviour: random 500s, truncated audio, refused language hints, unknown speakers, one
+request at a time, streamed WAVs sent in pieces and long silences. It can also break a stream off part-way.
 
 Layout:
 
@@ -221,9 +226,10 @@ Layout:
 wyoming_tiiny/          Home Assistant app (config.yaml, Dockerfile, DOCS.md, translations)
   app/wyoming_tiiny/    the Python package
     handler.py          Wyoming events: Describe, speech to text, text to speech
-    client.py           HTTP to the Tiiny: models, transcription, speech, retries, queue
+    client.py           HTTP to the Tiiny: models, transcription, streamed speech, retries, queue
     voices.py           which voices each model offers
-    text.py             cleaning and sentence splitting
+    text.py             cleaning, sentence splitting, cutting very long answers
+    audio.py            shortening long silences in the speech
     settings.py         options.json / environment / flags
 tests/                  end-to-end tests with a fake Tiiny
 docs/diagrams/          the two pictures above (HTML sources and PNGs, light and dark)

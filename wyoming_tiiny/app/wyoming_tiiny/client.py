@@ -12,6 +12,8 @@ Known device behaviour this file deals with (see the project README for sources)
     few seconds, and voice models answered random 500s up to TiinyOS 0.1.39. Speech is retried a couple of times.
   * some speech-recognition models (Parakeet) refuse a language hint with 400 "... use language=auto".
   * a 200 with an empty or broken WAV happened too, so the audio itself is checked, not just the status.
+  * with "stream": true the voice models send the WAV while it is being made: a header whose sizes are 0xFFFFFFFF,
+    then PCM. The first audio arrives after about a second instead of after the whole clip.
 """
 
 from __future__ import annotations
@@ -22,10 +24,11 @@ import base64
 import io
 import logging
 import re
+import struct
 import time
 import wave
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
@@ -41,9 +44,15 @@ _TTS_NAME = re.compile(r"tts|kokoro|supertonic|vibevoice|voxcpm|omnivoice|cosyvo
 RETRY_DELAYS = (1.5, 4.0)  # seconds before the 2nd and 3rd attempt
 MODELS_TIMEOUT = 3.0        # Home Assistant gives a Describe 5 s, and it lists the models
 MODELS_RETRY_AFTER = 10.0   # after a failed model list, don't ask again for this long
-REQUEST_TIMEOUT = 45.0      # one transcription or one sentence of speech
+REQUEST_TIMEOUT = 45.0      # one transcription, or the longest wait for the next piece of speech
 DEADLINE = 60.0             # all attempts together; a voice answer later than this is useless
 QUEUE_TIMEOUT = 60.0        # waiting for our turn on a model; with DEADLINE the most one request can take
+SECONDS_PER_WORD = 0.08     # less speech than this per word is far below any voice: the Tiiny sent (almost) nothing
+HOLD_SECONDS = 0.5          # speech is passed on once this much (or the whole minimum) is in, so an empty one can retry
+MAX_WAV_HEADER = 65536      # a WAV whose audio starts later than this isn't one we can play
+
+# Called with (rate, sample width, channels, pcm) for each piece of speech, in whole frames.
+AudioSink = Callable[[int, int, int, bytes], Awaitable[None]]
 
 BAD_KEY_MESSAGE = ("The API key contains characters a key can't have (spaces, line breaks or non-English letters). "
                    "Copy it again.")
@@ -89,23 +98,70 @@ def kind_of(item: dict) -> str:
     return ""
 
 
+class WavReader:
+    """Reads a WAV file as it arrives. feed() takes the next bytes and returns the PCM now available, in whole frames;
+    rate, width and channels are set once the header is in. A data size of 0 or 0xFFFFFFFF (what streaming servers
+    write) means "until the end"."""
+
+    def __init__(self) -> None:
+        self.rate = self.width = self.channels = self.frame = 0
+        self.total = 0  # bytes of PCM returned so far
+        self._buf = b""
+        self._left: Optional[int] = None  # bytes of PCM still to come, if the header said
+
+    @property
+    def seconds(self) -> float:
+        return self.total / max(1, self.rate * self.frame)
+
+    def feed(self, data: bytes) -> bytes:
+        self._buf += data
+        if not self.frame and not self._header():
+            return b""
+        pcm = self._buf if self._left is None else self._buf[:self._left]
+        pcm = pcm[: len(pcm) - len(pcm) % self.frame]
+        self._buf = self._buf[len(pcm):]
+        if self._left is not None:
+            self._left -= len(pcm)
+        self.total += len(pcm)
+        return pcm
+
+    def _header(self) -> bool:
+        """Whether the header is complete (then the buffer starts at the audio). TiinyError if it isn't a WAV."""
+        buf = self._buf
+        if len(buf) >= 12 and (buf[:4] != b"RIFF" or buf[8:12] != b"WAVE"):
+            raise TiinyError("The Tiiny answered with something that isn't a WAV file.")
+        pos = 12
+        while len(buf) >= pos + 8:
+            kind, size = buf[pos:pos + 4], int.from_bytes(buf[pos + 4:pos + 8], "little")
+            if kind == b"data":
+                if not self.rate:
+                    raise TiinyError("The Tiiny's WAV file couldn't be read: its audio comes before its format.")
+                self.frame = self.width * self.channels
+                self._left = None if size in (0, 0xFFFFFFFF) else size
+                self._buf = buf[pos + 8:]
+                return True
+            if pos + 8 + size > MAX_WAV_HEADER:
+                raise TiinyError("The Tiiny's WAV file couldn't be read: its header is too long.")
+            if len(buf) < pos + 8 + size:
+                return False
+            if kind == b"fmt ":
+                if size < 16:
+                    raise TiinyError("The Tiiny's WAV file couldn't be read: its format is too short.")
+                fmt, channels, rate, _, _, bits = struct.unpack("<HHIIHH", buf[pos + 8:pos + 24])
+                if fmt not in (1, 0xFFFE) or not (1 <= channels <= 8 and rate > 0 and bits in (8, 16, 24, 32)):
+                    raise TiinyError("The Tiiny's WAV file couldn't be read: it isn't plain PCM audio.")
+                self.rate, self.width, self.channels = rate, bits // 8, channels
+            pos += 8 + size + (size & 1)  # chunks are padded to an even length
+        return False
+
+
 def wav_info(data: bytes) -> tuple[int, int, int, bytes]:
-    """(rate, sample width, channels, PCM frames) of a WAV file, or TiinyError if it isn't one."""
-    if len(data) < 44 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+    """(rate, sample width, channels, PCM frames) of a whole WAV file, or TiinyError if it isn't one."""
+    reader = WavReader()
+    pcm = reader.feed(data)
+    if not reader.frame:
         raise TiinyError("The Tiiny answered with something that isn't a WAV file.")
-    try:
-        with wave.open(io.BytesIO(data), "rb") as wav:
-            rate, width, channels = wav.getframerate(), wav.getsampwidth(), wav.getnchannels()
-            frames = wav.readframes(wav.getnframes())
-    except (wave.Error, EOFError) as err:
-        raise TiinyError(f"The Tiiny's WAV file couldn't be read: {err}") from err
-    if not frames:
-        # A streaming-style header says 0 bytes of data: take what follows the "data" chunk header instead.
-        pos = data.find(b"data", 12)
-        if pos >= 0:
-            frames = data[pos + 8:]
-            frames = frames[: len(frames) - len(frames) % max(1, width * channels)]
-    return rate, width, channels, frames
+    return reader.rate, reader.width, reader.channels, pcm
 
 
 def to_wav(pcm: bytes, rate: int = 16000, width: int = 2, channels: int = 1) -> bytes:
@@ -295,14 +351,19 @@ class TiinyClient:
         self,
         text: str,
         model: str,
+        on_audio: AudioSink,
         voice: Optional[str] = None,
         instruct: Optional[str] = None,
         ref_audio: Optional[bytes] = None,
         ref_text: Optional[str] = None,
         language: Optional[str] = None,
-    ) -> tuple[int, int, int, bytes]:
-        """Speak one piece of text. Returns (rate, width, channels, pcm)."""
+        stream: bool = True,
+    ) -> None:
+        """Speak one piece of text, passing the audio to on_audio as it arrives. With stream, the Tiiny is asked to
+        send it while it is being made; without, it sends it when it's done (as up to 0.1.x of this app)."""
         body: dict[str, Any] = {"model": model, "input": text, "response_format": "wav"}
+        if stream:
+            body["stream"] = True
         if voice and (model, voice) not in self._bad_voices:
             body["voice"] = voice
         if instruct:
@@ -312,31 +373,55 @@ class TiinyClient:
             body["ref_text"] = ref_text or ""
         if language:
             body["language"] = language
-        return await self._within_limit("speak", model, lambda: self._speak(body, text))
+        await self._within_limit("speak", model, lambda: self._speak(body, text, on_audio))
 
-    async def _speak(self, body: dict, text: str) -> tuple[int, int, int, bytes]:
+    async def _speak(self, body: dict, text: str, on_audio: AudioSink) -> None:
         model = body["model"]
+        # Up to 0.1.39 a 200 could carry (almost) no speech. That shows only at the end of a stream, so the first
+        # HOLD_SECONDS are kept back: an empty answer is then still retried. Once audio was passed on it can't be.
+        need = SECONDS_PER_WORD * len(text.split())
+        hold = min(need, HOLD_SECONDS)
         deadline = time.monotonic() + DEADLINE
         failures, last = 0, "no answer"
         while True:
+            wav, held, passed = WavReader(), b"", False
             try:
-                resp = await self._http.post("/v1/audio/speech", json=body, timeout=self._left(deadline))
+                async with self._http.stream("POST", "/v1/audio/speech", json=body,
+                                             timeout=self._left(deadline)) as resp:
+                    if resp.status_code == 200:
+                        async for data in resp.aiter_bytes():
+                            pcm = wav.feed(data)
+                            if not passed:
+                                held += pcm
+                                if wav.seconds < hold:
+                                    continue
+                                pcm, held, passed = held, b"", True
+                            if pcm:
+                                await on_audio(wav.rate, wav.width, wav.channels, pcm)
+                    else:
+                        await resp.aread()  # for the error message
             except httpx.TimeoutException as err:
                 raise TiinyError(f"The Tiiny took too long to speak ({_describe(err, self._key)}).") from err
             except httpx.HTTPError as err:
+                if passed:
+                    raise TiinyError(f"The Tiiny stopped speaking part-way ({_describe(err, self._key)}).") from err
                 last = _describe(err, self._key)
+            except TiinyError as err:  # not a WAV, which shows before any audio is passed on
+                if passed:
+                    raise
+                last = str(err)
             else:
-                if resp.status_code == 200:
-                    try:
-                        rate, width, channels, pcm = wav_info(resp.content)
-                    except TiinyError as err:
-                        last = str(err)
-                    else:
-                        seconds = len(pcm) / max(1, rate * width * channels)
-                        # Up to 0.1.39 a 200 could carry (almost) no speech. ~0.08 s per word is far below any voice.
-                        if seconds >= 0.08 * len(text.split()):
-                            return rate, width, channels, pcm
-                        last = f"only {seconds:.2f} s of audio for {len(text.split())} words"
+                if resp.status_code == 200 and not wav.frame:
+                    last = "The Tiiny answered with something that isn't a WAV file."
+                elif resp.status_code == 200:
+                    if wav.seconds >= need or passed:
+                        if held:
+                            await on_audio(wav.rate, wav.width, wav.channels, held)
+                        if wav.seconds < need:
+                            _LOGGER.warning("The Tiiny sent only %.2f s of audio for %d words; part of the answer may "
+                                            "be missing", wav.seconds, len(text.split()))
+                        return
+                    last = f"only {wav.seconds:.2f} s of audio for {len(text.split())} words"
                 elif resp.status_code == 400 and "voice" in body and re.search(r"speaker|voice", _message(resp), re.I):
                     # A speaker this model doesn't have (0.1.60+ answers 400): use the model's own voice from now on.
                     _LOGGER.warning("%s has no speaker %r (%s); using its default voice", model, body["voice"],

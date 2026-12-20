@@ -3,11 +3,15 @@
 Speech to text: Home Assistant streams the satellite's microphone audio (16 kHz mono) between audio-start and
 audio-stop. We collect it, send it to the Tiiny as one WAV, and answer with a transcript.
 
-Text to speech, two ways:
-  * streaming (synthesize-start, synthesize-chunk..., synthesize-stop): Home Assistant forwards the conversation
-    agent's answer while it is still being written. Each sentence is spoken as soon as it is complete, so the Voice PE
-    starts talking after the first sentence.
-  * one-shot (synthesize): the whole text at once, still spoken sentence by sentence.
+Text to speech: Home Assistant sends the answer either streamed (synthesize-start, synthesize-chunk...,
+synthesize-stop) while the conversation agent is still writing it, or at once (synthesize). How it goes to the Tiiny
+depends on speak_by:
+  * "answer" (default): the whole answer in one request, asked for as a stream, and its audio forwarded as it arrives.
+    The Tiiny's voices restart their melody at the start of every request, so one request per answer sounds natural.
+    A streamed answer is collected until synthesize-stop. Very long answers go as a few requests, cut between
+    sentences.
+  * "sentence": each sentence is its own request, spoken as soon as it is complete (how 0.1.x worked).
+Either way, long silences in the audio are shortened to max_silence seconds.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from wyoming.server import AsyncEventHandler
 from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, SynthesizeStop, SynthesizeStopped, SynthesizeVoice
 
 from . import __version__, text as textmod, voices
+from .audio import SilenceLimiter
 from .client import TiinyClient, TiinyError, to_wav
 from .settings import Settings
 
@@ -39,6 +44,7 @@ SAMPLES_PER_CHUNK = 1024
 # The Wyoming port has no password, so what a client sends is bounded:
 MAX_SPEECH_SECONDS = 60   # a longer recording is refused (60 s of 16 kHz mono 16-bit is 1.9 MB)
 MAX_ANSWER_CHARS = 5000   # the rest of a longer answer isn't spoken
+MAX_REQUEST_CHARS = 1500  # a longer answer goes as several requests: ~400 characters in one was tested on the device
 DESCRIBE_BUDGET = 4.0     # Home Assistant gives a Describe 5 s
 CAPS_BUDGET = 3.0         # of which asking the voice models what they offer may take this much at most
 
@@ -51,6 +57,52 @@ class SpeechRequest:
     ref_audio: Optional[bytes] = None
     ref_text: Optional[str] = None
     language: Optional[str] = None
+
+
+class Reply:
+    """One spoken reply to the Wyoming client: audio-start, the audio as it arrives with long silences shortened,
+    audio-stop."""
+
+    def __init__(self, handler: AsyncEventHandler, max_silence: float) -> None:
+        self.handler = handler
+        self.max_silence = max_silence
+        self.format: Optional[tuple[int, int, int]] = None
+        self.limiter: Optional[SilenceLimiter] = None
+        self.first_audio_at = 0.0  # for the log: when the current request's first audio came
+
+    async def audio(self, rate: int, width: int, channels: int, pcm: bytes) -> None:
+        self.first_audio_at = self.first_audio_at or time.monotonic()
+        if self.format is None:
+            await self.handler.write_event(AudioStart(rate=rate, width=width, channels=channels).event())
+        if self.format != (rate, width, channels):
+            if self.limiter:
+                await self._send(self.limiter.flush())
+            self.format = (rate, width, channels)
+            self.limiter = SilenceLimiter(self.max_silence, rate, width, channels)
+        await self._send(self.limiter.feed(pcm))
+
+    async def pause(self, seconds: float) -> None:
+        """Silence of our own (sentence_pause), added after the limiter so it is never shortened."""
+        if self.format and self.limiter and seconds > 0:
+            rate, width, channels = self.format
+            await self._send(self.limiter.flush() + bytes(int(rate * seconds) * width * channels))
+
+    async def end(self) -> None:
+        if self.limiter:
+            await self._send(self.limiter.flush())
+        else:  # nothing was said; Home Assistant still expects a start before the stop
+            await self.handler.write_event(AudioStart(rate=24000, width=2, channels=1).event())
+        await self.handler.write_event(AudioStop().event())
+
+    async def _send(self, pcm: bytes) -> None:
+        if not pcm or not self.format:
+            return
+        rate, width, channels = self.format
+        step = SAMPLES_PER_CHUNK * width * channels
+        for offset in range(0, len(pcm), step):
+            await self.handler.write_event(
+                AudioChunk(audio=pcm[offset:offset + step], rate=rate, width=width, channels=channels).event()
+            )
 
 
 class Service:
@@ -172,7 +224,8 @@ class TiinyEventHandler(AsyncEventHandler):
         self.converter = AudioChunkConverter(rate=STT_RATE, width=STT_WIDTH, channels=STT_CHANNELS)
         # text to speech
         self.streaming = False
-        self.splitter = textmod.SentenceSplitter()
+        self.splitter = textmod.SentenceSplitter()  # speak_by "sentence"
+        self.answer = ""  # speak_by "answer": the streamed answer so far
         self.request: Optional[SpeechRequest] = None
         self.stream_voice: Optional[SynthesizeVoice] = None
         self.started_at = 0.0
@@ -225,6 +278,7 @@ class TiinyEventHandler(AsyncEventHandler):
             start = SynthesizeStart.from_event(event)
             self.streaming = True
             self.splitter = textmod.SentenceSplitter()
+            self.answer = ""
             self.stream_voice = start.voice
             self.request = None
             self.started_at = time.monotonic()
@@ -233,14 +287,20 @@ class TiinyEventHandler(AsyncEventHandler):
         if SynthesizeChunk.is_type(event.type):
             if not self.streaming:
                 return True
-            for sentence in self.splitter.add(self._capped(SynthesizeChunk.from_event(event).text)):
-                await self._speak(sentence, self.stream_voice, send_start=True, send_stop=True)
+            text = self._capped(SynthesizeChunk.from_event(event).text)
+            if self._by_sentence:
+                for sentence in self.splitter.add(text):  # each sentence spoken as soon as it is complete
+                    await self._say([textmod.for_tiiny(sentence)], self.stream_voice, pause_last=True)
+            else:
+                self.answer += text
             return True
         if SynthesizeStop.is_type(event.type):
             if self.streaming:
-                rest = self.splitter.finish()
-                if rest:
-                    await self._speak(rest, self.stream_voice, send_start=True, send_stop=True)
+                if self._by_sentence:
+                    rest = textmod.for_tiiny(self.splitter.finish())
+                    await self._say([rest], self.stream_voice, pause_last=True)
+                else:
+                    await self._say(textmod.pieces(self.answer, MAX_REQUEST_CHARS), self.stream_voice)
                 self.streaming = False
                 _LOGGER.debug("Stream spoken in %.2f s", time.monotonic() - self.started_at)
             await self.write_event(SynthesizeStopped().event())
@@ -251,6 +311,10 @@ class TiinyEventHandler(AsyncEventHandler):
             await self._synthesize_all(Synthesize.from_event(event))
             return True
         return True
+
+    @property
+    def _by_sentence(self) -> bool:
+        return self.service.settings.speak_by == "sentence"
 
     async def _transcribe(self) -> None:
         s = self.service.settings
@@ -270,19 +334,10 @@ class TiinyEventHandler(AsyncEventHandler):
     async def _synthesize_all(self, synth: Synthesize) -> None:
         self.started_at = time.monotonic()
         self.answer_chars, self.answer_cut = 0, False
-        splitter = textmod.SentenceSplitter()
-        sentences = splitter.add(self._capped(synth.text))
-        rest = splitter.finish()
-        if rest:
-            sentences.append(rest)
-        if not sentences:
-            await self.write_event(AudioStart(rate=24000, width=2, channels=1).event())
-            await self.write_event(AudioStop().event())
-            return
         self.request = None
-        for i, sentence in enumerate(sentences):
-            await self._speak(sentence, synth.voice, send_start=(i == 0), send_stop=(i == len(sentences) - 1),
-                              pause=(i < len(sentences) - 1))
+        text = self._capped(synth.text)
+        parts = textmod.sentences(text) if self._by_sentence else textmod.pieces(text, MAX_REQUEST_CHARS)
+        await self._say(parts, synth.voice, always_reply=True)
 
     def _capped(self, text: str) -> str:
         """The part of this text that still fits in the answer's MAX_ANSWER_CHARS; one warning when some is dropped."""
@@ -294,29 +349,27 @@ class TiinyEventHandler(AsyncEventHandler):
         self.answer_chars += min(len(text), room)
         return text[:room]
 
-    async def _speak(self, sentence: str, voice: Optional[SynthesizeVoice], send_start: bool, send_stop: bool,
-                     pause: bool = True) -> None:
-        text = textmod.for_tiiny(sentence)
-        if not text:
+    async def _say(self, pieces: list[str], voice: Optional[SynthesizeVoice], pause_last: bool = False,
+                   always_reply: bool = False) -> None:
+        """Speak these pieces of text (each ready for the Tiiny, one request each) as one reply. With speak_by
+        "sentence", sentence_pause seconds of silence follow each piece except the last (unless pause_last)."""
+        s = self.service.settings
+        pieces = [p for p in pieces if p]
+        if not pieces and not always_reply:
             return
-        if self.request is None:
-            self.request = await self.service.speech_request(voice)
-        req = self.request
-        t0 = time.monotonic()
-        rate, width, channels, pcm = await self.service.client.speak(
-            text, req.model, voice=req.voice, instruct=req.instruct, ref_audio=req.ref_audio, ref_text=req.ref_text,
-            language=req.language,
-        )
-        _LOGGER.debug("Spoke %d chars in %.2f s (%.2f s since the request started): %s", len(text),
-                      time.monotonic() - t0, time.monotonic() - self.started_at, text)
-        if pause and self.service.settings.sentence_pause > 0:
-            pcm += bytes(int(rate * self.service.settings.sentence_pause) * width * channels)
-        if send_start:
-            await self.write_event(AudioStart(rate=rate, width=width, channels=channels).event())
-        step = SAMPLES_PER_CHUNK * width * channels
-        for offset in range(0, len(pcm), step):
-            await self.write_event(
-                AudioChunk(audio=pcm[offset:offset + step], rate=rate, width=width, channels=channels).event()
+        reply = Reply(self, s.max_silence)
+        for i, text in enumerate(pieces):
+            if self.request is None:
+                self.request = await self.service.speech_request(voice)
+            req = self.request
+            t0, reply.first_audio_at = time.monotonic(), 0.0
+            await self.service.client.speak(
+                text, req.model, reply.audio, voice=req.voice, instruct=req.instruct, ref_audio=req.ref_audio,
+                ref_text=req.ref_text, language=req.language, stream=not self._by_sentence,
             )
-        if send_stop:
-            await self.write_event(AudioStop().event())
+            _LOGGER.debug("Spoke %d chars in %.2f s, first audio after %.2f s (%.2f s since the request started): %s",
+                          len(text), time.monotonic() - t0, max(0.0, reply.first_audio_at - t0),
+                          time.monotonic() - self.started_at, text)
+            if self._by_sentence and (pause_last or i < len(pieces) - 1):
+                await reply.pause(s.sentence_pause)
+        await reply.end()

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- Speech is sent to the Tiiny a whole answer at a time, so the voice no longer restarts (with a long pause and a new
+  melody) in every sentence. The audio is streamed: it starts playing about a second after the answer is sent, while
+  the rest is still being made. Very long answers go as a few requests, cut between sentences.
+- Long silences in the speech are shortened, so there are no more gaps of over a second between sentences.
+- Two new settings: **Send speech** (*answer*, the default, or *sentence* for the old way, one sentence at a time)
+  and **Longest silence** (0.5 seconds by default; 0 keeps the silences). **Pause between sentences** now only
+  applies with *sentence*.
+- If the Tiiny stops part-way through an answer, the assistant reports an error instead of trying again, because
+  part of the answer has already played.
+
 ## 0.1.1
 
 - Kokoro and VibeVoice now offer all their voices in Home Assistant's voice list. Before, each showed only a

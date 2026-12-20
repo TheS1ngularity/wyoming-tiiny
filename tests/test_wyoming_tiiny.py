@@ -24,7 +24,8 @@ from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, Synthesize
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wyoming_tiiny" / "app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fake_tiiny import KEY, FakeTiiny, wav  # noqa: E402
+from fake_tiiny import KEY, RATE, SPEECH, FakeTiiny, streaming_wav, wav  # noqa: E402
+from wyoming_tiiny import audio as audio_mod  # noqa: E402
 from wyoming_tiiny import client as client_mod  # noqa: E402
 from wyoming_tiiny import handler as handler_mod  # noqa: E402
 from wyoming_tiiny import text  # noqa: E402
@@ -171,7 +172,7 @@ def audio_of(events):
 
 def test_streaming_speaks_sentence_by_sentence(fake):
     async def go():
-        async with running(fake) as wy:
+        async with running(fake, speak_by="sentence") as wy:
             voice = SynthesizeVoice(name=f"{CUSTOM}#vivian")
             await wy.write_event(SynthesizeStart(voice=voice).event())
             for piece in ["**Sure!** The kitchen ", "lights are on now. Anything ", "else I can do for you"]:
@@ -193,7 +194,7 @@ def test_one_shot_synthesize_with_retry_and_default_voice(fake):
     fake.fail_next_speech = 1  # the first request gets a 500, as up to TiinyOS 0.1.39
 
     async def go():
-        async with running(fake, default_voice="ryan") as wy:
+        async with running(fake, default_voice="ryan", speak_by="sentence") as wy:
             await wy.write_event(Synthesize(text="Good morning. It is sunny outside today.").event())
             events = await read_until(wy, {"audio-stop", "error"})
             types = [e.type for e in events]
@@ -206,7 +207,7 @@ def test_unknown_speaker_falls_back_once_and_remembers(fake):
     fake.fail_next_speech = 2  # two 500s first: the fallback must still be tried
 
     async def go():
-        async with running(fake) as wy:
+        async with running(fake, speak_by="sentence") as wy:
             text_ = "Hello there, my friend. How are you doing today?"
             await wy.write_event(Synthesize(text=text_, voice=SynthesizeVoice(name="nobody")).event())
             events = await read_until(wy, {"audio-stop", "error"})
@@ -563,3 +564,198 @@ def test_one_queue_per_model_whatever_its_name():
     c = TiinyClient("http://127.0.0.1:9")
     assert c._lock(CUSTOM) is c._lock(CUSTOM.split("/")[-1].lower())
     asyncio.run(c.close())
+
+
+# -- 0.2.0: a whole answer per request, streamed, with long silences shortened --------------------------------------
+def zero_runs(pcm: bytes) -> list[int]:
+    """Lengths (in samples) of the runs of digital silence in 16-bit mono audio."""
+    runs, run = [], 0
+    for sample in memoryview(pcm).cast("h"):
+        if sample == 0:
+            run += 1
+        elif run:
+            runs.append(run)
+            run = 0
+    return runs + ([run] if run else [])
+
+
+def test_answer_mode_sends_the_whole_answer_in_one_streamed_request(fake):
+    async def go():
+        async with running(fake) as wy:  # speak_by "answer" is the default
+            voice = SynthesizeVoice(name=f"{CUSTOM}#vivian")
+            await wy.write_event(SynthesizeStart(voice=voice).event())
+            for piece in ["**Sure!** The kitchen ", "lights are on now. Anything ", "else I can do for you"]:
+                await wy.write_event(SynthesizeChunk(text=piece).event())
+            await wy.write_event(Synthesize(text="ignored, the stream has it", voice=voice).event())
+            await wy.write_event(SynthesizeStop().event())
+            events = await read_until(wy, {"synthesize-stopped", "error"})
+            types = [e.type for e in events]
+            assert types[0] == "audio-start" and types[-2:] == ["audio-stop", "synthesize-stopped"]
+            assert types.count("audio-start") == 1 and types.count("audio-stop") == 1
+            assert [r["input"] for r in fake.speech_requests] == [
+                "Sure! The kitchen lights are on now. Anything else I can do for you. "]
+            assert fake.speech_requests[0]["stream"] is True and fake.speech_requests[0]["voice"] == "vivian"
+            assert audio_of(events) == fake.speech_for(fake.speech_requests[0]["input"])  # all of it, unchanged
+
+            # One-shot: the same, one request; a line break still ends a sentence.
+            fake.speech_requests.clear()
+            await wy.write_event(Synthesize(text="Here is the plan:\nFirst open the door\nThen close it again").event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert [e.type for e in events].count("audio-start") == 1 and events[-1].type == "audio-stop"
+            assert [r["input"] for r in fake.speech_requests] == [
+                "Here is the plan. First open the door. Then close it again. "]
+    asyncio.run(go())
+
+
+def test_long_answer_is_split_between_sentences_into_few_requests(fake, monkeypatch):
+    monkeypatch.setattr(handler_mod, "MAX_REQUEST_CHARS", 100)
+    words = ["one", "two", "three", "four", "five", "six", "seven", "eight"]
+    long_text = " ".join(f"Sentence number {w} is right here." for w in words)
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Synthesize(text=long_text).event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert [e.type for e in events].count("audio-start") == 1 and events[-1].type == "audio-stop"
+            inputs = [r["input"] for r in fake.speech_requests]
+            assert len(inputs) == 4  # two sentences of ~35 characters fit in 100, three don't
+            assert all(len(i) <= 100 and i.endswith("here. ") for i in inputs)
+            assert "".join(inputs) == long_text + " "
+    asyncio.run(go())
+    assert text.pieces("A short one is here. " * 3, 1500) == ["A short one is here. " * 3]
+
+
+def test_sentence_mode_sends_one_request_per_sentence(fake):
+    async def go():
+        async with running(fake, speak_by="sentence", sentence_pause=0.0) as wy:
+            await wy.write_event(Synthesize(text="The first sentence. The second sentence. The third one!").event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert [e.type for e in events].count("audio-start") == 1 and events[-1].type == "audio-stop"
+            assert [r["input"] for r in fake.speech_requests] == [
+                "The first sentence. ", "The second sentence. ", "The third one! "]
+            assert not any("stream" in r for r in fake.speech_requests)  # exactly the requests of 0.1.x
+    asyncio.run(go())
+
+
+def test_long_silences_in_a_stream_are_shortened(fake):
+    fake.silence = 2.0
+    speech = 2 * 2 * int(RATE * 0.3 * 5)  # bytes: two five-word sentences
+
+    async def go():
+        for max_silence, gap in ((0.5, int(RATE * 0.5)), (0.0, int(RATE * 2.0))):
+            async with running(fake, max_silence=max_silence) as wy:
+                await wy.write_event(Synthesize(text="The lights are on now. The door is locked too.").event())
+                events = await read_until(wy, {"audio-stop", "error"})
+                pcm = audio_of(events)
+                assert zero_runs(pcm) == [gap] * 3  # before, between and after the sentences
+                assert len(pcm) == speech + 3 * gap * 2
+    asyncio.run(go())
+
+
+def test_stream_broken_before_any_audio_is_retried(fake):
+    fake.break_next_stream, fake.break_at = 1, 30  # in the middle of the WAV header
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Synthesize(text="The washing machine has finished.").event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            assert events[-1].type == "audio-stop" and [e.type for e in events].count("audio-start") == 1
+            assert len(fake.speech_requests) == 2
+            assert audio_of(events) == fake.speech_for("The washing machine has finished. ")  # the retry's audio only
+    asyncio.run(go())
+
+
+def test_stream_broken_after_audio_gives_an_error(fake):
+    fake.break_next_stream, fake.break_at = 1, 44 + 2 * RATE  # after 1 s of audio
+
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(Synthesize(text="The weather today is sunny and warm with a light breeze.").event())
+            events = await read_until(wy, {"audio-stop", "error"})
+            types = [e.type for e in events]
+            assert types[0] == "audio-start" and "audio-chunk" in types and types[-1] == "error"
+            assert "stopped speaking part-way" in Error.from_event(events[-1]).text
+            assert await asyncio.wait_for(wy.read_event(), timeout=5) is None  # connection closed
+            assert len(fake.speech_requests) == 1  # audio was already played: not asked again
+    asyncio.run(go())
+
+
+def test_unknown_speaker_falls_back_in_a_stream(fake):
+    async def go():
+        async with running(fake) as wy:
+            await wy.write_event(SynthesizeStart(voice=SynthesizeVoice(name="nobody")).event())
+            await wy.write_event(SynthesizeChunk(text="Hello there, my friend. How are you doing today?").event())
+            await wy.write_event(SynthesizeStop().event())
+            events = await read_until(wy, {"synthesize-stopped", "error"})
+            assert events[-1].type == "synthesize-stopped" and "audio-stop" in [e.type for e in events]
+            assert ["voice" in r for r in fake.speech_requests] == [True, False]
+            assert all(r["stream"] for r in fake.speech_requests)
+    asyncio.run(go())
+
+
+def test_wav_reader_keeps_frames_whole():
+    pcm = bytes(range(256)) * 8
+    data = streaming_wav(pcm)
+    reader = client_mod.WavReader()
+    out = []
+    for i in range(len(data)):  # one byte at a time: every sample arrives split
+        piece = reader.feed(data[i:i + 1])
+        assert len(piece) % 2 == 0
+        out.append(piece)
+    assert b"".join(out) == pcm and (reader.rate, reader.width, reader.channels) == (RATE, 2, 1)
+    with pytest.raises(client_mod.TiinyError, match="isn't a WAV"):
+        client_mod.WavReader().feed(b"<html>Bad gateway</html>")
+
+
+# -- the silence limiter ---------------------------------------------------------------------------------------------
+def loud(seconds, rate=8000, channels=1):
+    return SPEECH * channels * int(rate * seconds)
+
+
+def quiet(seconds, rate=8000, channels=1):
+    return bytes(2 * channels * int(rate * seconds))
+
+
+def limit(pcm, max_silence=0.5, rate=8000, width=2, channels=1, piece=None):
+    lim = audio_mod.SilenceLimiter(max_silence, rate, width, channels)
+    step = piece or len(pcm) or 1
+    return b"".join(lim.feed(pcm[i:i + step]) for i in range(0, len(pcm), step)) + lim.flush()
+
+
+def test_silence_limiter_shortens_long_silences_only():
+    pcm = quiet(1.0) + loud(0.5) + quiet(2.0) + loud(0.5) + quiet(0.3) + loud(0.2) + quiet(1.5)
+    assert limit(pcm) == quiet(0.5) + loud(0.5) + quiet(0.5) + loud(0.5) + quiet(0.3) + loud(0.2) + quiet(0.5)
+    short = loud(0.2) + quiet(0.3) + loud(0.2)
+    assert limit(short) == short  # shorter than the limit: untouched
+    assert limit(pcm, max_silence=0) == pcm  # 0 = off
+
+
+def test_silence_limiter_on_odd_pieces_and_stereo():
+    pcm = loud(0.3) + quiet(1.7) + loud(0.25) + quiet(0.9)
+    whole = limit(pcm)
+    for piece in (1, 7, 333, 4001):  # odd sizes: samples split across pieces, silence spanning many pieces
+        assert limit(pcm, piece=piece) == whole
+    stereo = loud(0.3, channels=2) + quiet(1.7, channels=2) + loud(0.25, channels=2)
+    assert limit(stereo, channels=2, piece=7) == loud(0.3, channels=2) + quiet(0.5, channels=2) + loud(0.25, channels=2)
+    near_silent = (b"\x10\x00" + b"\xf0\xff") * 8000  # +-16 of 32767: below the threshold, counts as silence
+    assert len(limit(near_silent)) == 2 * 4000
+
+
+def test_silence_limiter_passes_other_sample_widths_through():
+    for width in (1, 3, 4):
+        data = bytes(width * 8000 * 2)
+        lim = audio_mod.SilenceLimiter(0.5, 8000, width, 1)
+        assert lim.feed(data) == data and lim.flush() == b""
+
+
+def test_settings_for_how_speech_is_sent(tmp_path, monkeypatch):
+    from wyoming_tiiny import settings as settings_mod
+
+    s = settings_mod.load([], options_file=tmp_path / "missing.json")
+    assert s.speak_by == "answer" and s.max_silence == 0.5 and s.sentence_pause == 0.15
+    monkeypatch.setenv("SPEAK_BY", " Sentence ")
+    monkeypatch.setenv("MAX_SILENCE", "0")
+    s = settings_mod.load([], options_file=tmp_path / "missing.json")
+    assert s.speak_by == "sentence" and s.max_silence == 0.0
+    monkeypatch.setenv("SPEAK_BY", "word")
+    assert settings_mod.load([], options_file=tmp_path / "missing.json").speak_by == "answer"
