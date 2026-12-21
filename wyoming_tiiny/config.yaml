@@ -1,5 +1,5 @@
 name: Wyoming Tiiny
-version: "0.2.0"
+version: "0.3.0"
 slug: wyoming_tiiny
 description: Speech to text and text to speech on a Tiiny AI device, for Home Assistant's voice assistants
 url: https://github.com/TheS1ngularity/wyoming-tiiny
@@ -12,6 +12,7 @@ boot: auto
 discovery:
   - wyoming
 hassio_api: true
+stdin: true
 map:
   - addon_config:ro
 watchdog: "tcp://[HOST]:[PORT:10300]"
@@ -28,6 +29,7 @@ options:
   default_voice: ""
   voice_style: ""
   voice_description: ""
+  described_voice_model: ""
   clone_audio: ""
   clone_text: ""
   tts_language: ""
@@ -46,6 +48,7 @@ schema:
   default_voice: str?
   voice_style: str?
   voice_description: str?
+  described_voice_model: str?
   clone_audio: str?
   clone_text: str?
   tts_language: str?

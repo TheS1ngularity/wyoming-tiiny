@@ -12,6 +12,9 @@ depends on speak_by:
     sentences.
   * "sentence": each sentence is its own request, spoken as soon as it is complete (how 0.1.x worked).
 Either way, long silences in the audio are shortened to max_silence seconds.
+
+While a voice asked for out loud is active (asked_voice.py), every answer is spoken with described_voice_model and
+that description, whatever voice Home Assistant asks for.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from wyoming.server import AsyncEventHandler
 from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, SynthesizeStop, SynthesizeStopped, SynthesizeVoice
 
 from . import __version__, text as textmod, voices
+from .asked_voice import AskedVoice
 from .audio import SilenceLimiter
 from .client import TiinyClient, TiinyError, to_wav
 from .settings import Settings
@@ -47,6 +51,8 @@ MAX_ANSWER_CHARS = 5000   # the rest of a longer answer isn't spoken
 MAX_REQUEST_CHARS = 1500  # a longer answer goes as several requests: ~400 characters in one was tested on the device
 DESCRIBE_BUDGET = 4.0     # Home Assistant gives a Describe 5 s
 CAPS_BUDGET = 3.0         # of which asking the voice models what they offer may take this much at most
+# Said once, in the normal voice, instead of the next answer when a voice was asked for that can't be made.
+CANT_CHANGE_VOICE = "My current voice model can't change its voice from a description."
 
 
 @dataclass
@@ -57,6 +63,7 @@ class SpeechRequest:
     ref_audio: Optional[bytes] = None
     ref_text: Optional[str] = None
     language: Optional[str] = None
+    say_instead: Optional[str] = None  # spoken instead of the whole answer
 
 
 class Reply:
@@ -106,11 +113,12 @@ class Reply:
 
 
 class Service:
-    """What every connection shares: the settings and one HTTP client to the Tiiny."""
+    """What every connection shares: the settings, one HTTP client to the Tiiny and the voice asked for out loud."""
 
-    def __init__(self, settings: Settings, client: TiinyClient) -> None:
+    def __init__(self, settings: Settings, client: TiinyClient, asked: Optional[AskedVoice] = None) -> None:
         self.settings = settings
         self.client = client
+        self.asked = asked or AskedVoice()
         # The last voice list that had real voices: offered again while the Tiiny is away, so the voice picked in
         # Home Assistant doesn't vanish from its list during a restart.
         self._last_choices: list[voices.VoiceChoice] = []
@@ -169,8 +177,15 @@ class Service:
         )
 
     async def speech_request(self, voice: Optional[SynthesizeVoice]) -> SpeechRequest:
-        """Turn the voice Home Assistant asked for (or the default one) into what /v1/audio/speech needs."""
+        """Turn the voice Home Assistant asked for (or the default one) into what /v1/audio/speech needs. A voice asked
+        for out loud comes first."""
         s = self.settings
+        say_instead = None
+        if self.asked.description:
+            req = await self._asked_request(voice)
+            if req:
+                return req
+            say_instead = textmod.for_tiiny(CANT_CHANGE_VOICE)
         name = voice.name if voice else None
         speaker = voice.speaker if voice else None
         if not name and not speaker:
@@ -186,7 +201,7 @@ class Service:
             mine = [c for c in await self.voice_choices() if c.model == model]
             preferred = [c for c in mine if c.speaker == voices.CLONE] or [c for c in mine if c.speaker == voices.DESIGN]
             spk = (preferred or mine or [voices.VoiceChoice(model, voices.DEFAULT)])[0].speaker
-        req = SpeechRequest(model=model, language=s.tts_language or None)
+        req = SpeechRequest(model=model, language=s.tts_language or None, say_instead=say_instead)
         style = s.voice_style.strip() or None
         if spk == voices.CLONE:
             if not s.has_clone:
@@ -199,6 +214,30 @@ class Service:
         elif spk != voices.DEFAULT:
             req.voice = spk
         return req
+
+    async def _asked_request(self, voice: Optional[SynthesizeVoice]) -> Optional[SpeechRequest]:
+        """The request for the voice asked for out loud, or None (and the request forgotten) if it can't be made."""
+        s = self.settings
+        wanted = s.described_voice_model.strip()
+        model = wanted
+        if wanted:
+            try:
+                listed = [m for m in await self.client.models() if m.kind == "tts"]
+            except TiinyError:
+                listed = None  # can't check now; the request itself will tell whether the Tiiny is there
+            if listed is not None:
+                model = next((m.id for m in listed if m.is_named(wanted)), "")
+        if not model:
+            why = (f"{wanted[:100]!r} isn't one of the Tiiny's text-to-speech models" if wanted
+                   else '"Model for voices you ask for" is empty')
+            _LOGGER.warning("A voice was asked for, but %s. Said so, and went back to the normal voice.", why)
+            self.asked.set("")
+            return None
+        style = s.voice_style.strip()
+        _LOGGER.debug("Speaking with %s and the voice asked for, instead of %s", model,
+                      str((voice.name or voice.speaker) if voice else "the default voice")[:100])
+        return SpeechRequest(model=model, instruct=self.asked.description + (f" {style}" if style else ""),
+                             language=s.tts_language or None)
 
     async def _may_use(self, model: str) -> bool:
         """A model named by a Wyoming client (anyone on the network) is used only if it is the configured voice model
@@ -355,12 +394,16 @@ class TiinyEventHandler(AsyncEventHandler):
         "sentence", sentence_pause seconds of silence follow each piece except the last (unless pause_last)."""
         s = self.service.settings
         pieces = [p for p in pieces if p]
+        if pieces and self.request is None:  # the answer's first words: decide how it's spoken
+            self.request = await self.service.speech_request(voice)
+            if self.request.say_instead:
+                pieces = [self.request.say_instead]
+        elif self.request and self.request.say_instead:
+            pieces = []  # the rest of an answer that was replaced
         if not pieces and not always_reply:
             return
         reply = Reply(self, s.max_silence)
         for i, text in enumerate(pieces):
-            if self.request is None:
-                self.request = await self.service.speech_request(voice)
             req = self.request
             t0, reply.first_audio_at = time.monotonic(), 0.0
             await self.service.client.speak(

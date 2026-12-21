@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wyoming_tiiny" / "
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_tiiny import KEY, RATE, SPEECH, FakeTiiny, streaming_wav, wav  # noqa: E402
+from wyoming_tiiny import asked_voice  # noqa: E402
 from wyoming_tiiny import audio as audio_mod  # noqa: E402
 from wyoming_tiiny import client as client_mod  # noqa: E402
 from wyoming_tiiny import handler as handler_mod  # noqa: E402
@@ -35,6 +36,7 @@ from wyoming_tiiny.settings import Settings  # noqa: E402
 
 CUSTOM = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 BASE = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+DESIGN = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 
 
 @pytest.fixture(autouse=True)
@@ -56,12 +58,12 @@ def free_port() -> int:
 
 
 @asynccontextmanager
-async def running(fake, **overrides):
+async def running(fake, asked=None, **overrides):
     s = Settings(tiiny_url=fake.url, api_key=KEY, **overrides)
     client = TiinyClient(s.tiiny_url, s.api_key)
     port = free_port()
     server = AsyncServer.from_uri(f"tcp://127.0.0.1:{port}")
-    task = asyncio.create_task(server.run(partial(TiinyEventHandler, Service(s, client))))
+    task = asyncio.create_task(server.run(partial(TiinyEventHandler, Service(s, client, asked))))
     await asyncio.sleep(0.2)
     try:
         async with AsyncTcpClient("127.0.0.1", port) as wy:
@@ -759,3 +761,184 @@ def test_settings_for_how_speech_is_sent(tmp_path, monkeypatch):
     assert s.speak_by == "sentence" and s.max_silence == 0.0
     monkeypatch.setenv("SPEAK_BY", "word")
     assert settings_mod.load([], options_file=tmp_path / "missing.json").speak_by == "answer"
+
+
+# -- 0.3.0: a voice asked for out loud, through the app's standard input ----------------------------------------------
+class Recorded(asked_voice.AskedVoice):
+    """An AskedVoice that remembers every description set, in memory only."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[str] = []
+
+    def set(self, description: str) -> None:
+        super().set(description)
+        self.seen.append(description)
+
+
+def fed(*pieces: bytes) -> list[str]:
+    asked = Recorded()
+    reader = asked_voice.InputReader(asked)
+    for piece in pieces:
+        reader.feed(piece)
+    return asked.seen
+
+
+def test_stdin_messages_however_they_are_framed():
+    assert fed(b'{"voice": "a deep, calm voice"}') == ["a deep, calm voice"]  # no line break after it
+    assert fed(b'{"voice": "one"}{"voice": "two"}') == ["one", "two"]  # two in one write
+    assert fed(b'{"voice": "one"}\n\r\n  {"voice": "two"}\n') == ["one", "two"]
+    whole = '{"input": 1, "voice": "a warm voice, café owner"}'.encode()
+    assert fed(*[whole[i:i + 1] for i in range(len(whole))]) == ["a warm voice, café owner"]  # byte by byte
+    assert fed(b'{"voice": nu', b'll}', b' {"voice": ""}') == ["", ""]  # null and "" both mean the normal voice
+
+
+def test_stdin_junk_and_wrong_shapes_are_ignored(caplog):
+    caplog.set_level(logging.INFO)
+    assert fed(b'hello there {oops} {"voice": "after junk"}') == ["after junk"]
+    assert fed(b'[1, 2] "text" 42 true {"other": 1} {"voice": 5} {"voice": ["x"]} {"voice": "ok"}') == ["ok"]
+    assert caplog.text.count("Ignored a message on the standard input") == 7
+    assert "after junk" not in caplog.text and "hello" not in caplog.text  # nothing from the input is echoed
+
+
+def test_stdin_buffer_is_capped(caplog):
+    huge = b'{"voice": "' + b"a" * (asked_voice.MAX_BUFFER_CHARS + 10)  # never closed
+    assert fed(huge, b'{"voice": "next one"}') == ["next one"]
+    assert "didn't become a message" in caplog.text and "aaaa" not in caplog.text
+    assert fed(b"x" * 100_000, b'{"voice": "still fine"}') == ["still fine"]
+    t0 = time.monotonic()  # deeply nested or half-finished objects don't make it slow
+    assert fed(b'{"a":' * 20_000, b"[" * 20_000, b'{"voice": "' * 5_000, b'} {"voice": "fast"}') == ["fast"]
+    assert time.monotonic() - t0 < 1.0
+
+
+def test_stdin_description_is_cleaned_and_limited(caplog):
+    assert fed(b'{"voice": " a deep\\n voice,\\tslow\\u0000 and dry\\u001b[31m "}') == ["a deep voice, slow and dry [31m"]
+    limit_ = asked_voice.MAX_DESCRIPTION_CHARS
+    assert fed(('{"voice": "%s"}' % ("b" * limit_)).encode()) == ["b" * limit_]
+    assert fed(('{"voice": "%s"}' % ("c" * (limit_ + 1))).encode()) == []  # refused, not cut
+    assert f"at most {limit_}" in caplog.text and "ccc" not in caplog.text
+
+
+def test_asked_voice_survives_a_restart_and_bad_files(tmp_path, caplog):
+    path = tmp_path / "asked_voice.json"
+    assert asked_voice.AskedVoice(path).description == ""  # no file yet: the normal voice
+    asked_voice.AskedVoice(path).set("an old sailor, gravelly")
+    assert asked_voice.AskedVoice(path).description == "an old sailor, gravelly"
+    assert not list(tmp_path.glob("*.tmp"))
+    for bad in ("{not json", '{"voice": 5}', "[]", '{"voice": "%s"}' % ("x" * 600)):
+        path.write_text(bad)
+        assert asked_voice.AskedVoice(path).description == ""
+    assert caplog.text.count("it can't be read") == 4
+
+    gone = asked_voice.AskedVoice(tmp_path / "missing" / "asked_voice.json")
+    gone.set("kept in memory")
+    gone.set("still in memory")
+    assert gone.description == "still in memory" and caplog.text.count("Couldn't save the voice") == 1
+
+
+def test_reading_stdin_never_fails_without_one():
+    async def go():
+        asked_voice.read_stdin(asked_voice.InputReader(asked_voice.AskedVoice()))  # pytest's stdin can't be read
+        await asyncio.sleep(0.05)
+    asyncio.run(go())
+
+
+async def say(wy, sentence, voice=None):
+    await wy.write_event(Synthesize(text=sentence, voice=voice).event())
+    return await read_until(wy, {"audio-stop", "error"})
+
+
+def test_asked_voice_overrides_the_voice_home_assistant_picks(fake, tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    asked = asked_voice.AskedVoice(tmp_path / "asked_voice.json")
+    reader = asked_voice.InputReader(asked)
+    vivian = SynthesizeVoice(name=f"{CUSTOM}#vivian")
+
+    async def go():
+        async with running(fake, asked, described_voice_model="qwen3-tts-12hz-1.7b-voicedesign",
+                           voice_style="dry humour") as wy:
+            reader.feed(b'{"voice": "a calm British butler, serious but witty"}')
+            assert (await say(wy, "The lights are off.", vivian))[-1].type == "audio-stop"
+            req = fake.speech_requests[-1]
+            assert req["model"] == DESIGN and "voice" not in req
+            assert req["instruct"] == "a calm British butler, serious but witty dry humour"
+
+            reader.feed(b'{"voice": ""}')  # "go back to your normal voice"
+            assert (await say(wy, "The lights are on.", vivian))[-1].type == "audio-stop"
+            req = fake.speech_requests[-1]
+            assert req["model"] == CUSTOM and req["voice"] == "vivian" and "instruct" not in req
+    asyncio.run(go())
+    assert "Speaking with Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign and the voice asked for" in caplog.text
+    assert asked_voice.AskedVoice(tmp_path / "asked_voice.json").description == ""  # the clearing was saved
+
+
+def test_asked_voice_is_used_after_a_restart(fake, tmp_path):
+    path = tmp_path / "asked_voice.json"
+    asked_voice.InputReader(asked_voice.AskedVoice(path)).feed(b'{"voice": "a cheerful young woman"}\n')
+
+    async def go():
+        async with running(fake, asked_voice.AskedVoice(path), described_voice_model=DESIGN, speak_by="sentence") as wy:
+            assert (await say(wy, "Good morning. The coffee is ready."))[-1].type == "audio-stop"
+        assert [(r["model"], r["instruct"]) for r in fake.speech_requests] == [(DESIGN, "a cheerful young woman")] * 2
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("model", ["", "made/up-VoiceDesign", "Qwen4-35B-A3B"])  # empty, unknown, not a voice model
+def test_asked_voice_that_cant_be_made_is_said_once(fake, tmp_path, caplog, model):
+    path = tmp_path / "asked_voice.json"
+    asked_voice.AskedVoice(path).set("a pirate captain, loud and rough")
+    vivian = SynthesizeVoice(name=f"{CUSTOM}#vivian")
+
+    async def go():
+        async with running(fake, asked_voice.AskedVoice(path), described_voice_model=model) as wy:
+            assert (await say(wy, "The washing machine has finished.", vivian))[-1].type == "audio-stop"
+            assert (await say(wy, "The dryer has finished too.", vivian))[-1].type == "audio-stop"
+        assert [(r["model"], r.get("voice"), r["input"]) for r in fake.speech_requests] == [
+            (CUSTOM, "vivian", handler_mod.CANT_CHANGE_VOICE + " "),
+            (CUSTOM, "vivian", "The dryer has finished too. "),
+        ]
+    asyncio.run(go())
+    assert caplog.text.count("went back to the normal voice") == 1 and "pirate" not in caplog.text
+    assert asked_voice.AskedVoice(path).description == ""
+
+
+def test_asked_voice_that_cant_be_made_replaces_a_whole_streamed_answer(fake):
+    asked = asked_voice.AskedVoice()
+    asked.set("a robot")
+
+    async def go():
+        async with running(fake, asked, speak_by="sentence") as wy:
+            await wy.write_event(SynthesizeStart().event())
+            for piece in ["The kitchen lights are on now. ", "The hall lights are on too. ", "Anything else?"]:
+                await wy.write_event(SynthesizeChunk(text=piece).event())
+            await wy.write_event(SynthesizeStop().event())
+            events = await read_until(wy, {"synthesize-stopped", "error"})
+            assert events[-1].type == "synthesize-stopped"
+        assert [r["input"] for r in fake.speech_requests] == [handler_mod.CANT_CHANGE_VOICE + " "]
+    asyncio.run(go())
+
+
+def test_runaway_speech_is_cut_off(fake, caplog):
+    fake.runaway, fake.stream_pieces = 120.0, 120  # two minutes of audio arriving about a second at a time
+    sentence = "Ho ho ho! Merry Christmas to everyone in the house tonight."
+    allowance = client_mod.RUNAWAY_SECONDS + client_mod.RUNAWAY_SECONDS_PER_CHAR * len(sentence + " ")
+
+    async def go():
+        async with running(fake, max_silence=0.0) as wy:
+            t0 = time.monotonic()
+            await wy.write_event(Synthesize(text=sentence).event())
+            events = await read_until(wy, {"audio-stop", "error"}, limit=5000)
+            assert events[-1].type == "audio-stop" and time.monotonic() - t0 < 10
+            assert len(audio_of(events)) == int(allowance * RATE) * 2  # exactly the allowance passed on
+            assert len(fake.speech_requests) == 1  # not an error, not asked again
+            for _ in range(50):  # the fake notices the hang-up once its next write fails
+                if fake.aborted_streams:
+                    break
+                await asyncio.sleep(0.1)
+            assert fake.aborted_streams == 1
+
+            fake.runaway = 0.0  # the same model is free again: its queue was released
+            assert (await say(wy, "The front door is locked."))[-1].type == "audio-stop"
+            assert len(fake.speech_requests) == 2
+    asyncio.run(go())
+    assert caplog.text.count(f"more than {allowance:.0f} s of audio for {len(sentence) + 1} characters") == 1

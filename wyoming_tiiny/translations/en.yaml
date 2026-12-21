@@ -37,6 +37,11 @@ configuration:
     description: >-
       For voice-design models (e.g. Qwen3-TTS VoiceDesign): describe the voice, e.g. "a warm Irish man in his
       forties, relaxed and friendly". Adds a "Your described voice" choice.
+  described_voice_model:
+    name: Model for voices you ask for
+    description: >-
+      A voice-design model (e.g. Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) used when you ask the assistant out loud
+      to change its voice. Empty turns that off. See the Documentation tab for the Home Assistant script it needs.
   clone_audio:
     name: Recording to clone
     description: >-

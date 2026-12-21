@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Change the voice by asking: say *"change your voice to a deep, calm voice"* and the assistant speaks with a voice
+  made from that description, whichever voice is picked in Home Assistant, until you say *"go back to your normal
+  voice"*. It needs a voice-design model on the Tiiny, the new setting **Model for voices you ask for** and a Home
+  Assistant script (see the Documentation tab). The voice is kept across restarts.
+- If the model can't make a voice from a description, the next answer says so instead, once, in the normal voice.
+- A voice model that keeps talking is stopped: one made 77 seconds of audio for a one-line sentence. Each request's
+  audio now ends after 5 seconds plus 0.3 seconds per character, far more than normal speech needs.
+
 ## 0.2.0
 
 - Speech is sent to the Tiiny a whole answer at a time, so the voice no longer restarts (with a long pause and a new

@@ -38,6 +38,7 @@ class Settings:
     default_voice: str = ""
     voice_style: str = ""
     voice_description: str = ""
+    described_voice_model: str = ""  # for voices asked for out loud (asked_voice.py); empty = that is off
     clone_audio: str = ""
     clone_text: str = ""
     tts_language: str = ""
@@ -68,6 +69,7 @@ _FIELDS = {
     "default_voice": ("DEFAULT_VOICE", str),
     "voice_style": ("VOICE_STYLE", str),
     "voice_description": ("VOICE_DESCRIPTION", str),
+    "described_voice_model": ("DESCRIBED_VOICE_MODEL", str),
     "clone_audio": ("CLONE_AUDIO", str),
     "clone_text": ("CLONE_TEXT", str),
     "tts_language": ("TTS_LANGUAGE", str),

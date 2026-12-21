@@ -50,6 +50,10 @@ QUEUE_TIMEOUT = 60.0        # waiting for our turn on a model; with DEADLINE the
 SECONDS_PER_WORD = 0.08     # less speech than this per word is far below any voice: the Tiiny sent (almost) nothing
 HOLD_SECONDS = 0.5          # speech is passed on once this much (or the whole minimum) is in, so an empty one can retry
 MAX_WAV_HEADER = 65536      # a WAV whose audio starts later than this isn't one we can play
+# A voice-design model once made 77 s of audio for a 56-character sentence: it repeated itself. Normal speech is about
+# 0.07 s per character, so a request's audio stops at this generous allowance.
+RUNAWAY_SECONDS = 5.0
+RUNAWAY_SECONDS_PER_CHAR = 0.3
 
 # Called with (rate, sample width, channels, pcm) for each piece of speech, in whole frames.
 AudioSink = Callable[[int, int, int, bytes], Awaitable[None]]
@@ -80,6 +84,10 @@ class Model:
     @property
     def short(self) -> str:
         return self.id.split("/")[-1]
+
+    def is_named(self, wanted: str) -> bool:
+        """Whether a setting names this model: its id or short name ("Qwen3-TTS-12Hz-1.7B-VoiceDesign")."""
+        return wanted in (self.id, self.short) or wanted.lower() == self.short.lower()
 
 
 def kind_of(item: dict) -> str:
@@ -254,7 +262,7 @@ class TiinyClient:
             except TiinyError:
                 models = []  # the request itself will tell whether the Tiiny is there
             for m in models:
-                if wanted in (m.id, m.short) or wanted.lower() == m.short.lower():
+                if m.is_named(wanted):
                     return m
             # Not listed (yet): let the gateway find it, it knows short names and may load it.
             return Model(id=wanted, kind=kind, loaded=False)
@@ -381,6 +389,7 @@ class TiinyClient:
         # HOLD_SECONDS are kept back: an empty answer is then still retried. Once audio was passed on it can't be.
         need = SECONDS_PER_WORD * len(text.split())
         hold = min(need, HOLD_SECONDS)
+        allowance = RUNAWAY_SECONDS + RUNAWAY_SECONDS_PER_CHAR * len(text)  # always far more than hold
         deadline = time.monotonic() + DEADLINE
         failures, last = 0, "no answer"
         while True:
@@ -391,6 +400,9 @@ class TiinyClient:
                     if resp.status_code == 200:
                         async for data in resp.aiter_bytes():
                             pcm = wav.feed(data)
+                            over = wav.total - int(allowance * wav.rate) * wav.frame if wav.frame else 0
+                            if over > 0:
+                                pcm = pcm[:max(0, len(pcm) - over)]
                             if not passed:
                                 held += pcm
                                 if wav.seconds < hold:
@@ -398,6 +410,12 @@ class TiinyClient:
                                 pcm, held, passed = held, b"", True
                             if pcm:
                                 await on_audio(wav.rate, wav.width, wav.channels, pcm)
+                            if over > 0:
+                                # Leaving the "async with" closes the response: nothing more is read. What was
+                                # said stays said, and it isn't asked again.
+                                _LOGGER.warning("The Tiiny sent more than %.0f s of audio for %d characters (the voice "
+                                                "may be repeating itself); the rest isn't spoken", allowance, len(text))
+                                break
                     else:
                         await resp.aread()  # for the error message
             except httpx.TimeoutException as err:

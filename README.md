@@ -10,6 +10,8 @@ too, and the whole voice pipeline runs on the Tiiny, with nothing sent to the cl
   (Qwen3-TTS, Kokoro, Supertonic, MOSS-TTS, ...).
 - Every built-in speaker appears in Home Assistant's voice list. You can also add a voice **described in words**, or
   **your own voice cloned** from a short recording.
+- **Change the voice by asking**: "change your voice to a deep, calm voice" switches to a voice made from that
+  description (with a voice-design model and a small Home Assistant script), until you ask for the normal voice.
 - Sends the whole answer to the Tiiny in one request, so the voice flows from sentence to sentence, and streams the
   audio back, so a Voice PE starts talking about a second later, while the rest is still being made.
 - Deals with known Tiiny behaviour:
@@ -19,7 +21,8 @@ too, and the whole voice pipeline runs on the Tiiny, with nothing sent to the cl
   - shortens the long silences its voices leave between sentences;
   - adds the sentence ending some voice models need;
   - drops the language hint for models that refuse it;
-  - falls back to the model's own voice for an unknown speaker.
+  - falls back to the model's own voice for an unknown speaker;
+  - stops a voice that keeps talking far longer than the text needs.
 
 Community project, not affiliated with Tiiny AI.
 
@@ -183,6 +186,7 @@ a flag: a flag shows up in the machine's process list.
 | `STT_LANGUAGE` | | Force a language; empty uses the assistant's |
 | `DEFAULT_VOICE` | | Speaker (`vivian`) or voice id (`model#speaker`), used when the assistant names none |
 | `VOICE_DESCRIPTION` | | Adds a voice described in words (voice-design models) |
+| `DESCRIBED_VOICE_MODEL` | | Voice-design model for voices asked for out loud; empty turns that off (see the app's DOCS.md) |
 | `CLONE_AUDIO` / `CLONE_TEXT` | | WAV recording (5-20 s) and its transcript, for cloning models |
 | `VOICE_STYLE` | | Speaking style for described and cloned voices |
 | `TTS_LANGUAGE` | | Language sent to the voice model; empty lets it decide |

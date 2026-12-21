@@ -16,6 +16,7 @@ MODELS = [
     {"id": "Qwen/Qwen3-ASR-1.7B", "type": "ASR", "loaded": True},
     {"id": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "type": "text-to-speech", "loaded": True},
     {"id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "type": "text-to-speech", "loaded": False},
+    {"id": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", "type": "text-to-speech", "loaded": False},
 ]
 SPEAKERS = {"aiden", "dylan", "eric", "ono_anna", "ryan", "serena", "sohee", "uncle_fu", "vivian"}
 RATE = 24000
@@ -59,6 +60,8 @@ class FakeTiiny:
         self.silence = 0.0  # seconds of digital silence before the speech and after each sentence
         self.break_next_stream = 0  # cut this many streamed answers off (connection dropped) ...
         self.break_at = 0           # ... after this many bytes of the WAV
+        self.runaway = 0.0  # seconds of extra speech after the text's, as a voice-design model that repeats itself
+        self.aborted_streams = 0  # streamed answers the client hung up on part-way
         self.active = 0
         self.max_active = 0
         self._lock = threading.Lock()
@@ -127,7 +130,9 @@ class FakeTiiny:
                         return self._json(400, {"error": {"message": f"Unsupported speaker: {req['voice']}"}})
                     if req["model"].endswith("Base") and not (req.get("ref_audio") and req.get("ref_text")):
                         return self._json(400, {"error": {"message": "ref_audio and ref_text are required"}})
-                    pcm = fake.speech_for(req["input"])
+                    if req["model"].endswith("VoiceDesign") and not req.get("instruct"):
+                        return self._json(400, {"error": {"message": "instruct is required"}})
+                    pcm = fake.speech_for(req["input"]) + SPEECH * int(RATE * fake.runaway)
                     if fake.short_audio_next:
                         fake.short_audio_next -= 1
                         pcm = SPEECH * int(RATE * 0.01)
@@ -151,8 +156,13 @@ class FakeTiiny:
                     step = len(data) // fake.stream_pieces | 1  # odd: pieces end in the middle of a sample
                     for start in range(0, cut, step):
                         piece = data[start:min(start + step, cut)]
-                        self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
-                        self.wfile.flush()
+                        try:
+                            self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                            self.wfile.flush()
+                        except OSError:  # the client hung up
+                            fake.aborted_streams += 1
+                            self.close_connection = True
+                            return
                         time.sleep(0.01)
                     if cut < len(data):
                         self.close_connection = True  # no closing chunk: the client sees a broken stream

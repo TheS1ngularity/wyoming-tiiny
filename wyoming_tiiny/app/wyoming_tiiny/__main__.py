@@ -13,7 +13,7 @@ from functools import partial
 import httpx
 from wyoming.server import AsyncServer, AsyncTcpServer
 
-from . import __version__, settings as settings_mod
+from . import __version__, asked_voice, settings as settings_mod
 from .client import TiinyClient, TiinyError, redact_url
 from .handler import Service, TiinyEventHandler
 
@@ -61,7 +61,9 @@ async def main(argv: list[str] | None = None) -> None:
     if not s.api_key:
         _LOGGER.warning("No API key set: the Tiiny and the Control Panel's gateway both need one")
     client = TiinyClient(s.tiiny_url, s.api_key)
-    service = Service(s, client)
+    asked = asked_voice.AskedVoice(asked_voice.STATE_FILE)
+    service = Service(s, client, asked)
+    asked_voice.read_stdin(asked_voice.InputReader(asked))  # where Home Assistant sends a voice asked for out loud
 
     try:
         models = await client.models(max_age=0)
@@ -75,6 +77,8 @@ async def main(argv: list[str] | None = None) -> None:
                 _LOGGER.warning("%s", err)
     except TiinyError as err:
         _LOGGER.warning("%s It will be tried again on every request.", err)
+    if s.described_voice_model.strip():
+        _LOGGER.info("Voices asked for out loud use %s", s.described_voice_model.strip()[:100])
     if s.has_clone:
         _LOGGER.info("Cloned voice available (%d KB recording)", len(s.clone_wav or b"") // 1024)
     elif s.clone_audio:

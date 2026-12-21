@@ -42,6 +42,73 @@ If a newly loaded model's voices don't show up in the list, reload the Wyoming i
 
 Only clone voices you have the right to use.
 
+## Change the voice by asking
+
+Say to your assistant *"change your voice to a deep, calm voice, serious but a bit funny"*. From the next answer
+on, it speaks with a voice made from that description, whichever voice is picked in the assistant's settings. Say
+*"go back to your normal voice"* and it speaks as before. The voice you asked for is kept when the app or Home
+Assistant restarts.
+
+How it works: the chat model calls a Home Assistant script with a description of the voice, and the script hands it
+to this app. The app then speaks with a voice-design model and that description (plus **Speaking style**, if set).
+
+### Set it up
+
+1. On the Tiiny, download a voice-design model, e.g. **Qwen3-TTS-12Hz-1.7B-VoiceDesign**. Through the Control
+   Panel's gateway it is loaded when it's first needed; talking to the Tiiny directly, keep it loaded.
+2. On this app's Configuration tab, set **Model for voices you ask for** to that model's id or short name, e.g.
+   `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign`. Save and restart the app.
+3. Find this app's slug: open the app under **Settings > Apps**. The browser's address contains a part that ends in
+   `_wyoming_tiiny`, e.g. `a1b2c3d4_wyoming_tiiny`. That is the slug.
+4. **Settings > Automations & scenes > Scripts > Add script > ⋮ > Edit in YAML**, paste this, put your slug in
+   `app:`, and save:
+
+   ```yaml
+   alias: Change the assistant's voice
+   description: >-
+     Changes how the voice assistant sounds. Use it when the user asks you to change your voice, or to go back
+     to your normal voice. Pass a description of how the voice should SOUND: man or woman, age, pitch, speed,
+     accent and tone, e.g. "a deep, calm man in his fifties, speaking slowly, serious with a dry sense of
+     humour". Never pass the name of a person or character: describe how they sound instead. To go back to the
+     normal voice, pass an empty description.
+   mode: single
+   fields:
+     description:
+       name: Description
+       description: How the voice should sound (age, pitch, speed, tone). Empty for the normal voice.
+       required: false
+       selector:
+         text:
+   sequence:
+     - action: hassio.app_stdin
+       data:
+         app: a1b2c3d4_wyoming_tiiny
+         input:
+           voice: "{{ description | default('') }}"
+   ```
+
+5. Expose the script to Assist: **Settings > Voice assistants > Expose**, add the script. Your conversation agent
+   must be allowed to control Home Assistant (its **Control Home Assistant** / Assist option), or it can't call it.
+6. Try it: *"change your voice to a cheerful young woman, speaking quickly"*.
+
+To go back by hand, run the same script with an empty description.
+
+If **Model for voices you ask for** is empty, or names a model the Tiiny doesn't list as a voice model, the next
+answer is replaced by *"My current voice model can't change its voice from a description."* in the normal voice,
+and the request is forgotten. The log says why.
+
+### Good to know
+
+- It makes a new voice from a description. It can't imitate a named person or character: *"like Jarvis"* only
+  works if the chat model turns it into how Jarvis sounds (the script's description asks it to).
+- There is one voice for every assistant that uses this app, not one per assistant or per room.
+- The first answer after a change can be slow, while the Tiiny loads the voice-design model.
+- Home Assistant keeps recently spoken sentences and may play one again from its own store, in the old voice.
+- Descriptions longer than 500 characters are refused, and the voice stays as it was.
+- `hassio.app_stdin` only exists when the app runs under Home Assistant's Supervisor. With plain Docker, start the
+  container with its standard input kept open (`-i`, or `stdin_open: true` in Compose) and write the same JSON to
+  it, e.g. `{"voice": "a calm, deep voice"}`; mount a folder at `/data` to keep it across restarts.
+
 ## How the answer is spoken
 
 - **Send speech** *answer* (the default): when the assistant has finished writing its answer, the whole answer goes
@@ -70,5 +137,7 @@ Only clone voices you have the right to use.
 - If the Tiiny fails before any audio has played, the request is tried again. If it fails part-way through an
   answer, what was said stays said and the assistant reports an error.
 - A recording longer than 60 seconds is refused, and only the first 5,000 characters of an answer are spoken.
+- A voice model that keeps talking (one repeated a short sentence for over a minute) is stopped: each request's
+  audio ends after 5 seconds plus 0.3 seconds per character of text, far more than normal speech needs.
 - Set **Log level** to *debug* to see each request, what was heard and how long it took. At *info* the log doesn't
   contain what you said.
