@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import math
 import socket
+import struct
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -29,6 +31,7 @@ from wyoming_tiiny import asked_voice  # noqa: E402
 from wyoming_tiiny import audio as audio_mod  # noqa: E402
 from wyoming_tiiny import client as client_mod  # noqa: E402
 from wyoming_tiiny import handler as handler_mod  # noqa: E402
+from wyoming_tiiny import settings as settings_mod  # noqa: E402
 from wyoming_tiiny import text  # noqa: E402
 from wyoming_tiiny.client import TiinyClient  # noqa: E402
 from wyoming_tiiny.handler import Service, TiinyEventHandler  # noqa: E402
@@ -421,6 +424,74 @@ def test_clone_recording_is_shrunk(tmp_path):
     assert (rate, width, channels) == (24000, 2, 1) and len(pcm) == 24000 * 2 * 20
 
 
+PCM, FLOAT, EXTENSIBLE = 1, 3, 0xFFFE  # WAV format numbers
+
+
+def tone(rate=24000, seconds=4.0):
+    """A quiet-to-loud 220 Hz tone as whole numbers in the 24-bit range, both signs and every low byte included."""
+    n = int(rate * seconds)
+    return [int(8388607 * i / n * math.sin(2 * math.pi * 220 * i / rate)) for i in range(n)]
+
+
+def pcm24(samples):
+    return b"".join(s.to_bytes(3, "little", signed=True) for s in samples)
+
+
+def pcm16(samples):
+    """The same samples as 16-bit: their upper 16 bits."""
+    return b"".join((s >> 8).to_bytes(2, "little", signed=True) for s in samples)
+
+
+def write_wav(path, data, bits, fmt=PCM, channels=1, rate=24000, subformat=PCM):
+    """A WAV file written by hand: the wave module can't write every format tested here on every Python."""
+    frame = channels * bits // 8
+    head = struct.pack("<HHIIHH", fmt, channels, rate, rate * frame, frame, bits)
+    if fmt == EXTENSIBLE:
+        head += struct.pack("<HHIH", 22, bits, 0, subformat) + bytes.fromhex("000000001000800000aa00389b71")
+    body = b"WAVEfmt " + struct.pack("<I", len(head)) + head + b"data" + struct.pack("<I", len(data)) + data
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    return str(path)
+
+
+@pytest.mark.parametrize("fmt", [PCM, EXTENSIBLE])
+def test_clone_recording_in_24_bit(tmp_path, fmt):
+    samples = tone()
+    data = settings_mod.read_clone(write_wav(tmp_path / "24.wav", pcm24(samples), 24, fmt))
+    assert client_mod.wav_info(data) == (24000, 2, 1, pcm16(samples))  # every sample is the original's upper 16 bits
+
+
+def test_clone_recording_in_24_bit_stereo_sounds_like_the_16_bit_one(tmp_path):
+    both = [s for pair in zip(tone(48000), reversed(tone(48000))) for s in pair]  # different left and right
+    from_24 = settings_mod.read_clone(write_wav(tmp_path / "24.wav", pcm24(both), 24, channels=2, rate=48000))
+    from_16 = settings_mod.read_clone(write_wav(tmp_path / "16.wav", pcm16(both), 16, channels=2, rate=48000))
+    assert from_24 == from_16 and len(from_24) > 24000 * 2 * 3.9
+
+
+@pytest.mark.parametrize("fmt", [FLOAT, EXTENSIBLE])
+def test_floating_point_clone_recording_is_refused(tmp_path, caplog, fmt):
+    data = struct.pack("<96000f", *(s / 8388608 for s in tone()))
+    path = write_wav(tmp_path / "float.wav", data, 32, fmt, subformat=FLOAT)
+    assert settings_mod.read_clone(path) is None
+    assert "16-bit or 24-bit PCM audio, not floating point" in caplog.text
+
+
+def test_bad_clone_recording_never_stops_the_start(tmp_path, caplog):
+    good = Path(write_wav(tmp_path / "good.wav", pcm24(tone()), 24)).read_bytes()
+    bad = {"empty": b"", "text": b"not a recording", "half a header": good[:30],
+           "no audio": good[:44], "cut inside a sample": good[:44 + 24000 * 9 + 1]}
+    paths = [tmp_path, tmp_path / "missing.wav", "nul\0byte.wav"]
+    for name, data in bad.items():
+        paths.append(tmp_path / f"{name}.wav")
+        paths[-1].write_bytes(data)
+    paths.append(write_wav(tmp_path / "cut inside 16.wav", pcm16(tone())[:-1], 16))
+    for bits in (40, 64):  # no such whole-number audio can be converted
+        paths.append(write_wav(tmp_path / f"{bits}.wav", bytes(bits // 8 * 96000), bits))
+    paths.append(write_wav(tmp_path / "no rate.wav", bytes(96000), 16, rate=0))
+    for path in paths:
+        s = settings_mod.load(["--clone-audio", str(path), "--clone-text", "Hello."], options_file=tmp_path / "none")
+        assert s.has_clone == ("cut inside" in str(path)), path  # a cut-off file still has whole samples to use
+
+
 # -- hardening before the first release (security review) -----------------------------------------------------------
 def test_key_with_stray_whitespace_still_works(fake):
     async def go():
@@ -469,6 +540,29 @@ def test_odd_audio_format_is_refused_before_converting(fake):
             events = await read_until(wy, {"transcript", "error"})
             assert events[-1].type == "error" and "Unsupported audio" in Error.from_event(events[-1]).text
             assert not fake.transcriptions
+    asyncio.run(go())
+
+
+def test_24_bit_microphone_audio_is_heard_like_16_bit(fake):
+    left, right = tone(48000, 1.0), tone(48000, 1.0)[::-1]
+    both = [s for pair in zip(left, right) for s in pair]
+
+    async def heard(pcm, rate, width, channels):
+        async with running(fake) as wy:
+            await wy.write_event(AudioStart(rate=rate, width=width, channels=channels).event())
+            step = 1024 * width * channels
+            for i in range(0, len(pcm), step):
+                await wy.write_event(AudioChunk(audio=pcm[i:i + step], rate=rate, width=width, channels=channels).event())
+            await wy.write_event(AudioStop().event())
+            assert (await read_until(wy, {"transcript", "error"}))[-1].type == "transcript"
+            body = fake.transcriptions[-1]
+            riff = body.index(b"RIFF")
+            return client_mod.wav_info(body[riff:riff + 8 + int.from_bytes(body[riff + 4:riff + 8], "little")])
+
+    async def go():
+        mono = tone(16000, 1.0)
+        assert await heard(pcm24(mono), 16000, 3, 1) == (16000, 2, 1, pcm16(mono))
+        assert await heard(pcm24(both), 48000, 3, 2) == await heard(pcm16(both), 48000, 2, 2)
     asyncio.run(go())
 
 

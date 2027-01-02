@@ -1,6 +1,6 @@
 # Wyoming Tiiny: one image for the Home Assistant app and for plain Docker.
 # Home Assistant passes its settings in /data/options.json; Docker users set environment variables (see README).
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
