@@ -18,6 +18,8 @@ from typing import Optional
 
 from wyoming.audio import AudioChunk, AudioChunkConverter
 
+from .audio import without_24_bit
+
 _LOGGER = logging.getLogger(__name__)
 
 OPTIONS_FILE = Path("/data/options.json")
@@ -137,24 +139,39 @@ CLONE_MAX_SECONDS = 20.0
 
 def read_clone(path_text: str) -> Optional[bytes]:
     """The recording a voice is cloned from, as a 24 kHz mono 16-bit WAV of at most 20 s (it is sent with every
-    speech request, so a big file would slow every answer). A relative name is looked up in the app's own config folder."""
+    speech request, so a big file would slow every answer). A relative name is looked up in the app's own config folder.
+    None, with the reason in the log, if it can't be used."""
     if not path_text.strip():
         return None
     path = Path(path_text.strip())
     if not path.is_absolute():
         path = APP_CONFIG_DIR / path
     try:
-        with wave.open(str(path), "rb") as wav:
-            rate, width, channels = wav.getframerate(), wav.getsampwidth(), wav.getnchannels()
-            frames = wav.readframes(wav.getnframes())
-    except (OSError, wave.Error, EOFError) as err:
-        _LOGGER.error("Couldn't read the voice recording %s (%s). It must be a 16-bit PCM WAV file.", path, err)
+        return _clone_wav(path)
+    except Exception as err:  # noqa: BLE001 - whatever is wrong with the file, the app starts without the cloned voice
+        _LOGGER.error("Couldn't read the voice recording %s (%s). It must be a WAV file with 16-bit or 24-bit PCM audio, "
+                      "not floating point.", path, err or err.__class__.__name__)
         return None
-    seconds = len(frames) / float(rate * width * channels or 1)
+
+
+def _clone_wav(path: Path) -> bytes:
+    with wave.open(str(path), "rb") as wav:
+        # Python 3.15 and later open floating-point files too; their samples aren't the whole numbers we convert.
+        if hasattr(wav, "getformat") and wav.getformat() == wave.WAVE_FORMAT_IEEE_FLOAT:
+            raise wave.Error("its audio is floating point")
+        rate, width, channels = wav.getframerate(), wav.getsampwidth(), wav.getnchannels()
+        frames = wav.readframes(rate * 31)  # enough to tell that it's longer than 30 s, however long it is
+    frame = width * channels
+    if len(frames) < frame:
+        raise wave.Error("there is no audio in it")
+    seconds = len(frames) / float(rate * frame or 1)
     if not 3 <= seconds <= 30:
-        _LOGGER.warning("The voice recording is %.1f s long; cloning works best with 5-20 s of clear speech", seconds)
-    converter = AudioChunkConverter(rate=CLONE_RATE, width=2, channels=1)
-    pcm = converter.convert(AudioChunk(rate=rate, width=width, channels=channels, audio=frames)).audio
+        _LOGGER.warning("The voice recording is %s; cloning works best with 5-20 s of clear speech",
+                        "longer than 30 s" if seconds > 30 else f"{seconds:.1f} s long")
+    # Only what is kept gets converted (and a little more, for rounding): without audioop that takes a while.
+    frames = frames[: min(len(frames) // frame, int(rate * (CLONE_MAX_SECONDS + 0.1))) * frame]
+    chunk = without_24_bit(AudioChunk(rate=rate, width=width, channels=channels, audio=frames))
+    pcm = AudioChunkConverter(rate=CLONE_RATE, width=2, channels=1).convert(chunk).audio
     pcm = pcm[: int(CLONE_RATE * CLONE_MAX_SECONDS) * 2]
     buf = io.BytesIO()
     with wave.open(buf, "wb") as out:

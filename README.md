@@ -129,7 +129,8 @@ Wyoming integration, so the new voice appears in the list.
 
 To clone a voice:
 
-1. Record 5-20 s of clear speech with no music or background noise, and save it as a WAV file.
+1. Record 5-20 s of clear speech with no music or background noise, and save it as a 16-bit or 24-bit PCM WAV file
+   (32-bit floating point doesn't work).
 2. Copy it into the app's own folder, `/addon_configs/<id>_wyoming_tiiny/`. The Studio Code Server or Samba app can
    reach that folder.
 3. Enter the file name (e.g. `my_voice.wav`) and exactly what is said in it.
@@ -187,7 +188,7 @@ a flag: a flag shows up in the machine's process list.
 | `DEFAULT_VOICE` | | Speaker (`vivian`) or voice id (`model#speaker`), used when the assistant names none |
 | `VOICE_DESCRIPTION` | | Adds a voice described in words (voice-design models) |
 | `DESCRIBED_VOICE_MODEL` | | Voice-design model for voices asked for out loud; empty turns that off (see the app's DOCS.md) |
-| `CLONE_AUDIO` / `CLONE_TEXT` | | WAV recording (5-20 s) and its transcript, for cloning models |
+| `CLONE_AUDIO` / `CLONE_TEXT` | | WAV recording (5-20 s, 16-bit or 24-bit PCM) and its transcript, for cloning models |
 | `VOICE_STYLE` | | Speaking style for described and cloned voices |
 | `TTS_LANGUAGE` | | Language sent to the voice model; empty lets it decide |
 | `LANGUAGES` | `en` | Languages offered to Home Assistant, space-separated |

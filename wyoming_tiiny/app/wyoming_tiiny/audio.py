@@ -1,4 +1,4 @@
-"""Shortening long silences in the Tiiny's speech, on audio that arrives in pieces.
+"""Audio helpers: 24-bit audio as 16-bit, and shortening long silences in the Tiiny's speech as it arrives in pieces.
 
 The Tiiny's voices leave long pauses: about 1.4 s a couple of seconds into an answer, 1.3 to 1.5 s between sentences and
 0.65 s at the end (Supertonic 3, measured). Those pauses are digital zero, so a fixed loudness threshold finds them.
@@ -9,9 +9,24 @@ from __future__ import annotations
 
 import sys
 from array import array
+from dataclasses import replace
+
+from wyoming.audio import AudioChunk
 
 WINDOW_SECONDS = 0.01  # loudness is judged per 10 ms
 SILENCE_PEAK = 328     # a window whose loudest sample is below this (about 1% of 16-bit full scale) is silent
+
+
+def without_24_bit(chunk: AudioChunk) -> AudioChunk:
+    """A 24-bit chunk as 16-bit, any other chunk as it is. From Python 3.13 on the wyoming package converts audio with
+    its own code, which can't read 24-bit samples. Little-endian: dropping each sample's first byte leaves its upper 16
+    bits, exactly what Python's audioop did. An incomplete last frame is dropped."""
+    if chunk.width != 3:
+        return chunk
+    data = chunk.audio[: len(chunk.audio) - len(chunk.audio) % (3 * chunk.channels)]
+    out = bytearray(len(data) // 3 * 2)
+    out[0::2], out[1::2] = data[1::3], data[2::3]
+    return replace(chunk, width=2, audio=bytes(out))
 
 
 def _peak(pcm: bytes) -> int:

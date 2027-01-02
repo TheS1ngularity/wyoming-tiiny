@@ -34,10 +34,10 @@ If a newly loaded model's voices don't show up in the list, reload the Wyoming i
 
 - **Described voice** (voice-design models, e.g. Qwen3-TTS VoiceDesign): write the voice into **Voice description**,
   e.g. *a warm Irish man in his forties, relaxed and friendly*. The voice list then has *Your described voice*.
-- **Cloned voice** (cloning models, e.g. Qwen3-TTS Base): record 5-20 s of clear speech as a WAV file, put it in
-  this app's folder (`/addon_configs/<this app>/`, e.g. with the Studio Code Server or Samba app), give its file name
-  in **Recording to clone** and type exactly what is said in **Transcript of the recording**. Restart the app. The
-  voice list then has *Your cloned voice*.
+- **Cloned voice** (cloning models, e.g. Qwen3-TTS Base): record 5-20 s of clear speech as a 16-bit or 24-bit PCM
+  WAV file (32-bit floating point doesn't work), put it in this app's folder (`/addon_configs/<this app>/`, e.g. with
+  the Studio Code Server or Samba app), give its file name in **Recording to clone** and type exactly what is said in
+  **Transcript of the recording**. Restart the app. The voice list then has *Your cloned voice*.
 - **Speaking style** (*cheerful*, *deadpan*, ...) is added to the described and the cloned voice.
 
 Only clone voices you have the right to use.

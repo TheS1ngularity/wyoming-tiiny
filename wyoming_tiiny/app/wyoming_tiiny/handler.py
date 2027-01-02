@@ -35,7 +35,7 @@ from wyoming.tts import Synthesize, SynthesizeChunk, SynthesizeStart, Synthesize
 
 from . import __version__, text as textmod, voices
 from .asked_voice import AskedVoice
-from .audio import SilenceLimiter
+from .audio import SilenceLimiter, without_24_bit
 from .client import TiinyClient, TiinyError, to_wav
 from .settings import Settings
 
@@ -303,7 +303,7 @@ class TiinyEventHandler(AsyncEventHandler):
                 self.audio = bytearray()
                 raise TiinyError(f"Unsupported audio: {chunk.rate} Hz, {chunk.width} bytes per sample, "
                                  f"{chunk.channels} channels.")
-            self.audio += self.converter.convert(chunk).audio
+            self.audio += self.converter.convert(without_24_bit(chunk)).audio
             if len(self.audio) > MAX_SPEECH_SECONDS * STT_RATE * STT_WIDTH * STT_CHANNELS:
                 self.audio = bytearray()
                 raise TiinyError(f"The recording is longer than {MAX_SPEECH_SECONDS} seconds, so it wasn't sent.")

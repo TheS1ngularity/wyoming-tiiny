@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Runs on Python 3.15 instead of 3.12.
+- The recording for a cloned voice can still be a 24-bit WAV file. A 32-bit floating-point one is refused with a clear
+  message in the log. A recording that can't be used never stops the app from starting.
+
 ## 0.3.0
 
 - Change the voice by asking: say *"change your voice to a deep, calm voice"* and the assistant speaks with a voice
